@@ -746,7 +746,6 @@
         let deferredPrompt, currentAction = { cardId: null, type: null };
         let externalLedgerRequest = null;
         let externalDeductionProcessing = false;
-        let externalLedgerRequestLoadRunning = false;
         let allowAppExit = false;
         // 記錄開始操作時卡片在畫面中的垂直位置，排序改變後仍停留在同一張卡片。
         let cardViewportAnchor = null;
@@ -805,6 +804,13 @@
             renderCards();
             renderHistory();
             if (isAdvancedMode()) {
+                localStorage.setItem('TransitApp_LedgerModeStatusV1', 'true');
+                appData.advancedModeCloudVerified = true;
+                saveData();
+                if (navigator.onLine) {
+                    try { await setTransitCloudModeStatus(true); }
+                    catch (modeStatusError) { console.warn('進階模式雲端狀態尚未確認：', modeStatusError); }
+                }
                 if (incomingLedgerHandoff) showTransitHandoffProgress('正在確認電子票證資料', '正在比對本機與雲端卡片資料，避免使用到較舊的餘額。', 2);
                 await syncTransitDataFromCloudOnStartup();
                 renderCards();
@@ -905,7 +911,12 @@
                 // 首次使用時，GAS 僅接受預設密碼 41927 並建立雲端密碼檔；之後只比對雲端密碼。
                 await callAdvancedPasswordApi({ action: 'transit_password_verify', password: String(entered) });
                 localStorage.setItem(ADVANCED_MODE_KEY, '1');
+                localStorage.setItem('TransitApp_LedgerModeStatusV1', 'true');
+                appData.advancedModeCloudVerified = true;
+                saveData();
                 applyModeUI();
+                try { await setTransitCloudModeStatus(true); }
+                catch (modeStatusError) { console.warn('進階模式已驗證，但雲端模式狀態尚未更新：', modeStatusError); }
                 showDialog('雲端密碼驗證成功，已進入進階模式。本裝置下次開啟仍會維持進階模式。', '進階模式啟用');
                 // 成功進階驗證後才進行啟動時雲端資料比對。
                 // 若本次是由一般模式收到的個人雲帳本交接連結，待雲端資料比對完成後再接續處理。
@@ -938,6 +949,10 @@
             showDialog('關閉後將回到一般模式，自動雲端備份會停用，雲端備份與還原按鈕也會隱藏。下次進入進階模式必須重新輸入雲端密碼。確定要關閉嗎？', '關閉進階模式', true, (ok) => {
                 if (!ok) return;
                 localStorage.removeItem(ADVANCED_MODE_KEY);
+                localStorage.setItem('TransitApp_LedgerModeStatusV1', 'false');
+                appData.advancedModeCloudVerified = false;
+                saveData();
+                if (navigator.onLine) setTransitCloudModeStatus(false).catch(e => console.warn('雲端進階模式狀態稍後再更新：', e));
                 if (cloudBackupTimer) clearTimeout(cloudBackupTimer);
                 cloudBackupTimer = null;
                 applyModeUI();
@@ -1032,6 +1047,80 @@
             return result;
         }
 
+        async function setTransitCloudModeStatus(enabled) {
+            if (!navigator.onLine) return false;
+            const result = await postTransitSharedGas({ action: 'transit_cloud_mode_status', enabled: !!enabled });
+            appData.advancedModeCloudVerified = !!enabled;
+            saveData();
+            return result;
+        }
+
+        function refreshTransitAppDataFromLocalStorage() {
+            try {
+                const raw = localStorage.getItem(DB_KEY);
+                if (!raw) return appData;
+                const latest = JSON.parse(raw);
+                if (latest && Array.isArray(latest.cards) && Array.isArray(latest.transactions)) {
+                    appData = { ...appData, ...latest };
+                }
+            } catch (e) { console.warn('讀取最新本機票證快照失敗，保留目前記憶體資料：', e); }
+            return appData;
+        }
+
+        function transitSourceForLedgerApp(name) {
+            if (String(name) === '個人雲帳本') return 'personal-cloud-ledger';
+            if (String(name) === '家用雲帳本') return 'household-cloud-ledger';
+            return '';
+        }
+
+        async function flushTransitLedgerPendingTransactions() {
+            if (!navigator.onLine || !isAdvancedMode()) return false;
+            // 先重新讀取同來源其他 PWA 寫入的本機快照，避免使用舊記憶體資料判斷是否有待補傳交易。
+            refreshTransitAppDataFromLocalStorage();
+            const pending = (appData.transactions || []).filter(tx => tx && tx.ledgerCloudPending === true);
+            if (!pending.length) return true;
+            const groups = new Map();
+            pending.forEach(tx => {
+                const source = transitSourceForLedgerApp(tx.sourceApp);
+                if (!source) return;
+                if (!groups.has(source)) groups.set(source, []);
+                groups.get(source).push(tx);
+            });
+            if (!groups.size) return false;
+            let latest = null;
+            for (const [source, transactions] of groups.entries()) {
+                const result = await postTransitSharedGas({
+                    action: 'transit_cloud_merge_transactions', source, transactions,
+                    seedCards: appData.cards, seedSnapshot: appData,
+                    advancedModeCloudVerified: true
+                });
+                if (!result.data) throw new Error('雲端沒有回傳合併後的票證資料。');
+                latest = result.data;
+            }
+            if (latest) {
+                const local = appData;
+                appData = { ...local, ...latest };
+                appData.transactions = Array.isArray(latest.transactions) ? latest.transactions : local.transactions;
+                appData.transactions.forEach(tx => { if (tx) delete tx.ledgerCloudPending; });
+                appData.advancedModeCloudVerified = true;
+                saveData();
+                renderCards(); renderHistory();
+            }
+            return true;
+        }
+
+        function scheduleTransitLedgerPendingSync() {
+            if (!isAdvancedMode() || !navigator.onLine) return;
+            flushTransitLedgerPendingTransactions().catch(e => console.warn('帳本扣款交易仍待雲端補傳：', e));
+        }
+        window.addEventListener('online', () => setTimeout(scheduleTransitLedgerPendingSync, 400));
+        window.addEventListener('pageshow', () => setTimeout(scheduleTransitLedgerPendingSync, 500));
+        window.addEventListener('focus', () => setTimeout(scheduleTransitLedgerPendingSync, 500));
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') setTimeout(scheduleTransitLedgerPendingSync, 500);
+        });
+
+
         // 僅在共用 GAS 尚無電子票證備份時，嘗試從舊 GAS 匯入一次。
         // 匯入成功後立即寫入共用 GAS；往後有共用備份時，不會再呼叫舊 GAS。
         async function fetchTransitCloudBackupWithMigration() {
@@ -1082,6 +1171,17 @@
         // === 3. 雲端備份 (共用 GAS) ===
         async function cloudBackup(isAuto = false) {
             if (!isAdvancedMode()) return false;
+            refreshTransitAppDataFromLocalStorage();
+            const hasLedgerPending = (appData.transactions || []).some(tx => tx && tx.ledgerCloudPending === true);
+            if (hasLedgerPending) {
+                try {
+                    const merged = await flushTransitLedgerPendingTransactions();
+                    if (!merged) throw new Error('尚有帳本扣款交易未完成雲端核對。');
+                } catch (mergeError) {
+                    if (!isAuto) showDialog('電子票證扣款仍保存在本機，尚未完成雲端核對；為避免覆蓋雲端資料，本次完整備份已暫停。\n' + mergeError.message, '同步暫停');
+                    return false;
+                }
+            }
             const btn = document.getElementById('btn-cloud-backup');
             if (!isAuto) {
                 isCloudSyncing = 'backup';
@@ -1091,7 +1191,7 @@
                 // 備份時間必須先寫入「本次要上傳的快照」，否則另一個獨立 PWA
                 // 讀到雲端資料時，無法正確比較哪一份資料較新。
                 const backupTime = new Date().toISOString();
-                const backupSnapshot = { ...appData, lastBackupTime: backupTime };
+                const backupSnapshot = { ...appData, advancedModeCloudVerified: true, lastBackupTime: backupTime };
                 const result = await postTransitSharedGas({
                     action: "transit_cloud_backup",
                     backupData: backupSnapshot
@@ -1126,6 +1226,10 @@
                 if (btn) { btn.disabled = true; btn.innerHTML = '⏳ 還原中...'; }
                 
                 try {
+                    const hasLedgerPending = (appData.transactions || []).some(tx => tx && tx.ledgerCloudPending === true);
+                    if (hasLedgerPending && !(await flushTransitLedgerPendingTransactions())) {
+                        throw new Error('本機尚有帳本扣款交易待同步，請先恢復網路完成核對，再執行雲端還原。');
+                    }
                     const result = await fetchTransitCloudBackupWithMigration();
                     
                     if (result.status === 'success' && result.found !== false && result.data) {
@@ -1159,6 +1263,19 @@
         // 啟動時用電子票證管家既有的雲端備份比對 lastBackupTime，取較新的完整資料。
         async function syncTransitDataFromCloudOnStartup() {
             if (!isAdvancedMode()) return false;
+            refreshTransitAppDataFromLocalStorage();
+            const hasLedgerPending = (appData.transactions || []).some(tx => tx && tx.ledgerCloudPending === true);
+            if (hasLedgerPending) {
+                try {
+                    const merged = await flushTransitLedgerPendingTransactions();
+                    if (!merged) return false;
+                    // 合併 API 已直接從雲端最新版本逐筆加入本機待同步交易並回傳完整快照。
+                    return true;
+                } catch (mergeError) {
+                    console.warn('尚有帳本扣款交易待核對，保留本機資料、不以舊快照覆蓋雲端：', mergeError);
+                    return false;
+                }
+            }
             const localHasData = !!(localStorage.getItem(DB_KEY) && (appData.cards.length || appData.transactions.length));
             const localTime = Date.parse(appData.lastBackupTime || '') || 0;
             try {
@@ -1761,7 +1878,6 @@
         }
 
         async function handleExternalLedgerRequestFromUrl() {
-            if (externalLedgerRequestLoadRunning) return;
             const url = new URL(window.location.href);
             if (url.searchParams.get('ledgerDeduction') !== '1') return;
             const requestId = url.searchParams.get('requestId');
@@ -1780,7 +1896,6 @@
                 return;
             }
 
-            externalLedgerRequestLoadRunning = true;
             showTransitHandoffProgress('正在接收帳本扣款資料', '正在從雲端讀取金額、消費明細及帳目日期。', 1);
             try {
             let request;
@@ -1790,8 +1905,8 @@
                 cacheLedgerRequest(request);
                 showTransitHandoffProgress('扣款資料已收到', '正在確認交接狀態及可用的電子票證。', 2);
             } catch (e) {
-                // 暫時斷線或 GAS 回應遺失時保留網址中的 requestId；重新連線後可安全重讀同一筆請求。
-                showDialog('暫時無法讀取帳本扣款資料：' + e.message + '\n請恢復網路後重新整理此頁；系統會沿用同一個交接識別碼，不會因此重複扣款。', '等待重新連線');
+                cleanLedgerHandoffQuery();
+                showDialog('無法讀取個人雲帳本的扣款資料：' + e.message + '\n請確認網路連線及個人雲帳本 GAS 已部署新版。', '讀取扣款資料失敗');
                 return;
             }
             if (!request || request.source !== 'personal-cloud-ledger' || request.requestId !== requestId) {
@@ -1877,27 +1992,9 @@
             renderExternalLedgerCardChoices();
             document.getElementById('ledger-deduction-card-modal').style.display = 'flex';
             } finally {
-                externalLedgerRequestLoadRunning = false;
                 hideTransitHandoffProgress();
             }
         }
-
-        // 初次讀取交接若遇到暫時斷線，恢復網路或 PWA 回到前景時，沿用網址中的 requestId 重試。
-        window.addEventListener('online', () => {
-            if (new URL(window.location.href).searchParams.get('ledgerDeduction') === '1') {
-                setTimeout(handleExternalLedgerRequestFromUrl, 250);
-            }
-        });
-        window.addEventListener('pageshow', () => {
-            if (new URL(window.location.href).searchParams.get('ledgerDeduction') === '1') {
-                setTimeout(handleExternalLedgerRequestFromUrl, 250);
-            }
-        });
-        window.addEventListener('focus', () => {
-            if (new URL(window.location.href).searchParams.get('ledgerDeduction') === '1') {
-                setTimeout(handleExternalLedgerRequestFromUrl, 250);
-            }
-        });
 
         function renderExternalLedgerCardChoices() {
             const list = document.getElementById('ledger-deduction-card-list');
@@ -2556,9 +2653,18 @@
             try { let base = window.location.href; if (base.startsWith('blob:') || base.startsWith('data:')) { base = window.location.origin + '/'; } iconUrl = new URL("icon.png", base).href; } catch (e) { iconUrl = "icon.png"; }
             const m = { name: "電子票證管家", short_name: "電子票證管家", display: "standalone", background_color: "#f0f4f8", theme_color: "#f0f4f8", icons: [{ src: iconUrl, sizes: "192x192 512x512", type: "image/png", purpose: "any maskable" }, { src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%230ea5e9'/%3E%3Ctext x='50' y='65' font-size='50' font-weight='bold' font-family='sans-serif' text-anchor='middle' fill='%23ffffff'%3E卡%3C/text%3E%3C/svg%3E", sizes: "512x512", type: "image/svg+xml" }], start_url: window.location.href };
             const l = document.createElement('link'); l.rel = 'manifest'; l.href = URL.createObjectURL(new Blob([JSON.stringify(m)], {type: 'application/json'})); document.head.appendChild(l);
-            // 單檔 PWA：Manifest 以 Blob 動態產生，不依賴額外背景程式。
-            // 交接斷線時保留 requestId，恢復網路後由本頁面重新讀取。
+            // 維持單檔 PWA；不註冊 Blob Service Worker，離線交易由本機資料與待同步旗標保護。
         }
+
+        window.addEventListener('storage', (event) => {
+            if (event.key !== DB_KEY || !event.newValue) return;
+            try {
+                const incoming = JSON.parse(event.newValue);
+                if (!incoming || !Array.isArray(incoming.cards) || !Array.isArray(incoming.transactions)) return;
+                appData = { ...appData, ...incoming };
+                renderCards(); renderHistory(); updateHistorySelect();
+            } catch (e) { console.warn('跨視窗票證快取更新失敗：', e); }
+        });
 
         window.onload = init;
     </script>
