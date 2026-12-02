@@ -567,12 +567,12 @@
         </div>
     </div>
 
-    <!-- 啟動提醒視窗 -->
+    <!-- 每月登錄／儲值提醒 -->
     <div class="modal-overlay" id="startup-reminder-modal" style="z-index: 50;">
-        <div class="modal" style="text-align: center; max-width: 320px;">
-            <h3 style="color: var(--warning-color); font-size: 20px; border: none; margin-bottom: 10px;">💡 儲值提醒</h3>
-            <p style="font-size: 15px; margin-bottom: 15px; color: var(--text-main);">以下卡片本月已登錄，但尚未有儲值紀錄，請記得完成儲值以獲取回饋：</p>
-            <div id="startup-reminder-list" style="max-height: 200px; overflow-y: auto; margin-bottom: 20px;"></div>
+        <div class="modal" style="text-align: center; max-width: 340px;">
+            <h3 style="color: var(--warning-color); font-size: 20px; border: none; margin-bottom: 10px;">💡 每月登錄／儲值提醒</h3>
+            <p style="font-size: 15px; margin-bottom: 15px; color: var(--text-main);">以下卡片本月尚未完成登錄或第一次儲值，請記得確認：</p>
+            <div id="startup-reminder-list" style="max-height: 240px; overflow-y: auto; margin-bottom: 20px;"></div>
             <button class="btn-block btn-3d" style="background-color: var(--warning-color); color: #fff; box-shadow: 0 4px 0 #d97706; margin-bottom:0;" onclick="closeModal('startup-reminder-modal')">我知道了</button>
         </div>
     </div>
@@ -1628,23 +1628,46 @@
 
         // --- 核心功能 ---
         function checkRemindersOnStartup() {
-            if (sessionStorage.getItem('startupReminderShown')) return; 
-            const now = new Date(); const currentYear = now.getFullYear(); const currentMonthKey = `${currentYear}-${now.getMonth()}`;
-            let reminderCards = [];
+            // 每張卡片每個月只提醒一次：登錄與第一次儲值兩者擇一提醒，完成另一項後不再重複提醒。
+            const now = new Date();
+            const currentMonthKey = `${now.getFullYear()}-${now.getMonth()}`;
+            const reminderCards = [];
 
             appData.cards.forEach(c => {
+                // 只針對啟用 JCB 登錄功能的悠遊卡提醒；其他票證不需登錄。
+                if (!(c.type === '悠遊卡' && c.isJCB !== false)) return;
+
+                const reminderKey = `transitMonthlyReminderShown:${c.id}:${currentMonthKey}`;
+                try {
+                    if (localStorage.getItem(reminderKey) === '1') return;
+                } catch (e) {}
+
                 const effectiveInitTopups = (c.initTopupsMonth === currentMonthKey) ? (c.initTopups || 0) : 0;
                 const realThisMonthTopups = getTxCount(c.id, '儲值', true);
                 const realThisMonthRegs = getTxCount(c.id, '登錄', true);
-                const displayTopups = effectiveInitTopups + realThisMonthTopups;
-                if (realThisMonthRegs > 0 && displayTopups === 0) reminderCards.push(c);
+                const hasTopupThisMonth = effectiveInitTopups + realThisMonthTopups > 0;
+                const hasRegistrationThisMonth = realThisMonthRegs > 0;
+
+                // 尚未登錄但已經至少加值一次：只提醒登錄一次。
+                if (hasTopupThisMonth && !hasRegistrationThisMonth) {
+                    reminderCards.push({ card: c, message: '本月已經儲值，尚未登錄' });
+                // 已登錄但本月尚未有任何儲值：保留原本提醒。
+                } else if (hasRegistrationThisMonth && !hasTopupThisMonth) {
+                    reminderCards.push({ card: c, message: '本月已登錄，尚未儲值' });
+                }
             });
 
             if (reminderCards.length > 0) {
-                const listHtml = reminderCards.map(c => `<div style="background:#fef3c7; border:1px solid #fde68a; border-left:4px solid var(--warning-color); padding:10px 14px; margin-bottom:10px; border-radius:8px; text-align:left; color:#b45309; font-weight:bold;">💳 ${c.name}</div>`).join('');
+                const esc = value => String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+                const listHtml = reminderCards.map(item => `<div style="background:#fef3c7; border:1px solid #fde68a; border-left:4px solid var(--warning-color); padding:10px 14px; margin-bottom:10px; border-radius:8px; text-align:left; color:#92400e;"><div style="font-weight:bold;">💳 ${esc(item.card.name)}</div><div style="font-size:13px; margin-top:4px;">${item.message}</div></div>`).join('');
                 document.getElementById('startup-reminder-list').innerHTML = listHtml;
                 document.getElementById('startup-reminder-modal').style.display = 'flex';
-                sessionStorage.setItem('startupReminderShown', 'true');
+
+                // 一旦顯示，就記錄這張卡片本月已提醒；不因重新整理或再次開啟而重複提醒。
+                reminderCards.forEach(item => {
+                    const key = `transitMonthlyReminderShown:${item.card.id}:${currentMonthKey}`;
+                    try { localStorage.setItem(key, '1'); } catch (e) {}
+                });
             }
         }
 
