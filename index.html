@@ -213,13 +213,7 @@
         .val-num { font-family: 'Orbitron', sans-serif; font-weight: 700; color: var(--text-main);}
         .star-btn { cursor: pointer; color: #cbd5e1; font-size: 20px; margin: 0 4px; transition: 0.2s; user-select: none; } 
         .star-btn.active { color: var(--warning-color); }
-        .card-abnormal-row { display:flex; justify-content:flex-end; align-items:center; min-height:28px; margin:-3px 0 8px; }
-        .card-abnormal-mark, .overview-abnormal-mark { display:inline-flex; align-items:center; justify-content:center; border:0; background:transparent; padding:0; cursor:pointer; line-height:1; }
-        .card-abnormal-mark { gap:5px; color:var(--danger-color); font-size:13px; font-weight:700; }
-        .card-abnormal-mark svg { width:25px; height:25px; display:block; flex-shrink:0; }
-        .overview-abnormal-mark { vertical-align:middle; margin-left:3px; }
-        .overview-abnormal-mark svg { width:19px; height:19px; display:block; }
-        .card-abnormal-mark:focus-visible, .overview-abnormal-mark:focus-visible { outline:2px solid var(--primary-color); outline-offset:3px; border-radius:5px; }
+        .overview-abnormal-slot { display:inline-block; width:22px; min-width:22px; height:1px; vertical-align:middle; }
         .clickable-row { cursor: pointer; transition: background-color 0.2s ease; }
         .clickable-row:hover { background: #f8fafc; }
         .sortable-row.dragging { background: var(--primary-light) !important; opacity: 0.8; box-shadow: 0 4px 10px rgba(0,0,0,0.1); }
@@ -724,6 +718,13 @@
             <div class="form-group" id="edit-card-jcb-group"><label class="checkbox-label"><input type="checkbox" id="edit-card-is-jcb" onchange="toggleJcbUI('edit-card')"> 設為 JCB 悠遊卡</label></div>
             <div class="form-group"><label>信用卡號 (選填)</label><input type="text" id="edit-card-credit" class="form-control"></div>
             <div class="form-group"><label>票證卡號 (選填)</label><input type="text" id="edit-card-transit" class="form-control"></div>
+
+            <div style="background:var(--bg-color);padding:14px;border-radius:10px;margin:14px 0 20px;border-left:4px solid var(--danger-color);">
+                <div style="font-weight:700;margin-bottom:10px;">卡片異常紀錄（選填）</div>
+                <div class="form-group" style="margin-bottom:10px;"><label for="edit-card-abnormal-date" style="font-size:14px;">異常日期</label><input type="date" id="edit-card-abnormal-date" class="form-control"></div>
+                <div class="form-group" style="margin-bottom:10px;"><label for="edit-card-abnormal-memo" style="font-size:14px;">異常備註</label><textarea id="edit-card-abnormal-memo" class="form-control" rows="3" placeholder="請簡單記錄發生什麼異常"></textarea></div>
+                <button type="button" id="edit-card-abnormal-clear" class="btn-cancel-modal btn-3d" style="width:100%;display:none;" onclick="clearEditCardAbnormalFields()">清除異常紀錄</button>
+            </div>
             
             <div style="background: var(--bg-color); padding: 15px; border-radius: 10px; margin-bottom: 22px; border-left: 4px solid var(--purple-color);">
                 <div class="form-group" id="edit-card-regcount-group" style="margin-bottom: 12px;">
@@ -738,27 +739,6 @@
                 <button class="btn-cancel-modal btn-3d" onclick="closeModal('edit-card-modal')">取消</button>
                 <button class="btn-block btn-primary btn-3d" style="margin-bottom:0; flex:1 1 40%;" onclick="submitEditCard()">儲存</button>
                 <button class="btn-block btn-danger-alt btn-3d" onclick="deleteCardFromEdit()">🗑️ 刪除此卡片</button>
-            </div>
-        </div>
-    </div>
-
-    <!-- 卡片異常標記：只記錄日期與備註，不建立額外的異常管理流程 -->
-    <div class="modal-overlay" id="card-abnormal-modal" style="z-index: 70;">
-        <div class="modal">
-            <h3 id="card-abnormal-modal-title">卡片異常備註</h3>
-            <input type="hidden" id="card-abnormal-id">
-            <div class="form-group">
-                <label for="card-abnormal-date">異常日期</label>
-                <input type="date" id="card-abnormal-date" class="form-control">
-            </div>
-            <div class="form-group">
-                <label for="card-abnormal-memo">備註內容</label>
-                <textarea id="card-abnormal-memo" class="form-control" rows="4" placeholder="請簡單記錄發生什麼異常"></textarea>
-            </div>
-            <div class="modal-buttons">
-                <button class="btn-cancel-modal btn-3d" onclick="closeModal('card-abnormal-modal')">取消</button>
-                <button id="card-abnormal-remove-btn" class="btn-block btn-danger-alt btn-3d" style="display:none; margin-top:0; flex:1 1 40%;" onclick="removeCardAbnormalMark()">取消異常標記</button>
-                <button class="btn-block btn-primary btn-3d" style="margin-bottom:0; flex:1 1 40%;" onclick="saveCardAbnormalMark()">儲存</button>
             </div>
         </div>
     </div>
@@ -1483,55 +1463,10 @@
             }
         }
         
-        function localDateForInput(date = new Date()) {
-            const y = date.getFullYear();
-            const m = String(date.getMonth() + 1).padStart(2, '0');
-            const d = String(date.getDate()).padStart(2, '0');
-            return `${y}-${m}-${d}`;
-        }
-
-        function openCardAbnormalModal(id) {
-            const card = appData.cards.find(item => String(item.id) === String(id));
-            if (!card) return;
-            const note = card.abnormalNote && typeof card.abnormalNote === 'object' ? card.abnormalNote : null;
-            document.getElementById('card-abnormal-id').value = card.id;
-            document.getElementById('card-abnormal-date').value = note && note.date ? String(note.date) : localDateForInput();
-            document.getElementById('card-abnormal-memo').value = note && note.memo ? String(note.memo) : '';
-            document.getElementById('card-abnormal-modal-title').innerText = note ? '卡片異常備註' : '標記卡片異常';
-            document.getElementById('card-abnormal-remove-btn').style.display = note ? 'block' : 'none';
-            document.getElementById('card-abnormal-modal').style.display = 'flex';
-        }
-
-        function saveCardAbnormalMark() {
-            const id = document.getElementById('card-abnormal-id').value;
-            const card = appData.cards.find(item => String(item.id) === String(id));
-            if (!card) return closeModal('card-abnormal-modal');
-            const date = document.getElementById('card-abnormal-date').value;
-            const memo = document.getElementById('card-abnormal-memo').value.trim();
-            if (!date) return showDialog('請選擇異常日期。', '提醒');
-            card.abnormalNote = { date, memo };
-            saveData();
-            renderCards();
-            triggerAutoBackup();
-            closeModal('card-abnormal-modal');
-        }
-
-        function removeCardAbnormalMark() {
-            const id = document.getElementById('card-abnormal-id').value;
-            const card = appData.cards.find(item => String(item.id) === String(id));
-            if (!card || !card.abnormalNote) return closeModal('card-abnormal-modal');
-            showDialog('確定取消這張卡片的異常標記？日期與備註也會一併清除。', '取消異常標記', true, (confirmed) => {
-                if (!confirmed) return;
-                delete card.abnormalNote;
-                saveData();
-                renderCards();
-                triggerAutoBackup();
-                closeModal('card-abnormal-modal');
-            });
-        }
-
-        function cardAbnormalSvg() {
-            return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.7 23 21.5H1L12 1.7Z" fill="#dc2626" stroke="#991b1b" stroke-width="1.2" stroke-linejoin="round"/><path d="M12 7.1v7.2" stroke="#fde047" stroke-width="2.6" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.35" fill="#fde047"/></svg>`;
+        function clearEditCardAbnormalFields() {
+            document.getElementById('edit-card-abnormal-date').value = '';
+            document.getElementById('edit-card-abnormal-memo').value = '';
+            document.getElementById('edit-card-abnormal-clear').style.display = 'none';
         }
 
         function toggleOverview() {
@@ -1703,6 +1638,10 @@
             document.getElementById('edit-card-is-jcb').checked = c.isJCB !== false;
             document.getElementById('edit-card-regcount').value = effectiveInitRegs;
             document.getElementById('edit-card-topup-count').value = effectiveInitTopups;
+            const abnormalNote = c.abnormalNote && typeof c.abnormalNote === 'object' ? c.abnormalNote : null;
+            document.getElementById('edit-card-abnormal-date').value = abnormalNote?.date ? String(abnormalNote.date) : '';
+            document.getElementById('edit-card-abnormal-memo').value = abnormalNote?.memo ? String(abnormalNote.memo) : '';
+            document.getElementById('edit-card-abnormal-clear').style.display = abnormalNote ? 'block' : 'none';
             toggleJcbUI('edit-card'); document.getElementById('edit-card-modal').style.display = 'flex';
         }
 
@@ -1713,6 +1652,14 @@
             c.name = document.getElementById('edit-card-name').value.trim(); c.type = document.getElementById('edit-card-type').value;
             c.isJCB = c.type === '悠遊卡' ? document.getElementById('edit-card-is-jcb').checked : false;
             c.creditNum = document.getElementById('edit-card-credit').value.trim(); c.transitNum = document.getElementById('edit-card-transit').value.trim();
+            const abnormalDate = document.getElementById('edit-card-abnormal-date').value;
+            const abnormalMemo = document.getElementById('edit-card-abnormal-memo').value.trim();
+            if (abnormalDate || abnormalMemo) {
+                if (!abnormalDate) return showDialog('請選擇異常日期，或清空異常備註以移除紀錄。', '提醒');
+                c.abnormalNote = { date: abnormalDate, memo: abnormalMemo };
+            } else {
+                delete c.abnormalNote;
+            }
 
             const now = new Date();
             const newRegs = parseInt(document.getElementById('edit-card-regcount').value) || 0;
@@ -2572,7 +2519,7 @@
                     const rowSpecialCls = v.isUrgent ? 'table-urgent' : (v.needsTopup ? 'table-warning' : '');
                     const warningIcon = v.isUrgent ? ' <span title="月底將至！請盡速儲值" style="font-size:14px; animation: alertPulse 1.5s infinite;">⚠️</span>' : (v.needsTopup ? ' <span title="請記得儲值" style="font-size:14px;">💡</span>' : '');
                     return `<tr class="clickable-row sortable-row ${rowSpecialCls}" data-id="${v.id}" draggable="true" onclick="if(!window.isDragging) scrollToCard('${v.id}')">
-                    <td style="white-space:nowrap;"><span class="drag-handle">☰</span><span class="star-btn ${v.starCls}" onclick="toggleStar(event, '${v.id}')">${v.isStarred ? '★' : '☆'}</span>${v.abnormalNote ? `<button type="button" class="overview-abnormal-mark" title="查看卡片異常備註" aria-label="查看卡片異常備註" onclick="event.stopPropagation(); openCardAbnormalModal('${v.id}')">${cardAbnormalSvg()}</button>` : ''}<span class="card-type ${v.cls}" style="font-size:11px; padding:3px 5px; vertical-align:middle; display:inline-block;">${v.type.substring(0,2)}</span> <span style="vertical-align:middle; font-weight:500;" title="${v.name}">${v.displayName}${warningIcon}</span></td>
+                    <td style="white-space:nowrap;"><span class="drag-handle">☰</span><span class="star-btn ${v.starCls}" style="display:inline-flex;width:22px;min-width:22px;justify-content:center;margin:0 4px;" onclick="toggleStar(event, '${v.id}')">${v.isStarred ? '★' : '☆'}</span><span class="overview-abnormal-slot" aria-hidden="true"></span><span class="card-type ${v.cls}" style="font-size:11px; padding:3px 5px; vertical-align:middle; display:inline-block;">${v.type.substring(0,2)}</span> <span style="vertical-align:middle; font-weight:500;" title="${v.name}">${v.displayName}${warningIcon}</span></td>
                     <td class="val-num" style="text-align:right; vertical-align:middle;">$${v.balance.toLocaleString()}</td><td class="val-num" style="text-align:center; vertical-align:middle;">${v.displayTopups}</td>
                     <td class="val-num" style="text-align:center; color:var(--purple-dark); vertical-align:middle;">${v.displayRegs !== null ? v.displayRegs : '<span style="color:var(--text-muted);">-</span>'}</td></tr>`;
                 }).join('');
@@ -2598,17 +2545,14 @@
 
                 return `
                 <div class="card-item ${specialCardCls}" id="card-view-${v.id}">
-                    <div class="card-abnormal-row">
-                        ${v.abnormalNote ? `<button type="button" class="card-abnormal-mark" title="查看／編輯異常日期與備註" onclick="openCardAbnormalModal('${v.id}')">${cardAbnormalSvg()}</button>` : `<button type="button" class="card-abnormal-mark" onclick="openCardAbnormalModal('${v.id}')">＋ 標記異常</button>`}
-                    </div>
                     <div class="card-top-row">
                         <div style="display:flex; align-items:center; gap:6px; flex:1; margin-right:4px; min-width:0;">
+                            <span class="star-btn ${v.starCls}" style="display:inline-flex;align-items:center;justify-content:center;width:22px;min-width:22px;font-size:20px;margin:0;padding:0;flex-shrink:0;" onclick="toggleStar(event, '${v.id}')">${v.isStarred ? '★' : '☆'}</span>
+                            <span class="overview-abnormal-slot" aria-hidden="true"></span>
                             <div class="card-type ${v.cls}" style="flex-shrink:0;">${v.type}</div>
                             <div class="card-title" style="display:flex; align-items:center; gap:6px; flex:1; min-width:0;">
-                                <span class="${v.isTruncated ? 'name-truncated' : ''}" ${v.isTruncated ? `onclick="showDialog('${v.name}','完整名稱')"` : ''} title="${v.name}">${v.displayName}</span>
+                                <span class="${v.isTruncated ? 'name-truncated' : ''}" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;" ${v.isTruncated ? `onclick="showDialog('${v.name}','完整名稱')"` : ''} title="${v.name}">${v.displayName}</span>
                                 <button class="btn-gear" style="font-size:18px; padding:0; flex-shrink:0;" onclick="viewHistory('${v.id}')">📜</button>
-                                <!-- 在這裡加入了星號按鈕，並設定 flex-shrink:0 確保它不會被擠壓變形 -->
-                                <span class="star-btn ${v.starCls}" style="font-size:20px; margin:0; padding:0; flex-shrink:0;" onclick="toggleStar(event, '${v.id}')">${v.isStarred ? '★' : '☆'}</span>
                             </div>
                         </div>
                         <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
