@@ -1008,7 +1008,158 @@
             }
         };
 
-        const saveData = () => { localStorage.setItem(DB_KEY, JSON.stringify(appData)); updateHistorySelect(); renderHistory(); };
+        // ===== 帳本交接佇列復原保護（個人／家用共用） =====
+        function getTransitLedgerOutboxKeys() {
+            const keys = [];
+            try {
+                for (let i = 0; i < localStorage.length; i++) {
+                    const key = localStorage.key(i);
+                    if (key === 'cloud_exp_pending_ticket_payments_v1' || String(key || '').startsWith('household_pending_ticket_payments_v1_')) keys.push(key);
+                }
+            } catch (e) {}
+            return keys;
+        }
+        function reconcileTransitLedgerOutboxes(snapshot) {
+            if (!snapshot || !Array.isArray(snapshot.cards) || !Array.isArray(snapshot.transactions)) return { recovered: 0, needsReview: 0 };
+            let recovered = 0, needsReview = 0, snapshotChanged = false;
+            const closeEnough = (a, b) => Number.isFinite(Number(a)) && Number.isFinite(Number(b)) && Math.abs(Number(a) - Number(b)) < 0.000001;
+            getTransitLedgerOutboxKeys().forEach(key => {
+                let items = [];
+                try { items = JSON.parse(localStorage.getItem(key) || '[]'); } catch (e) {}
+                if (!Array.isArray(items)) return;
+                let queueChanged = false;
+                items.forEach(item => {
+                    if (!item || !item.requestId || !['local-commit-prepared', 'completed-local'].includes(String(item.status || ''))) return;
+                    const requestId = String(item.requestId);
+                    const hasTx = snapshot.transactions.some(tx => tx && (String(tx.externalRequestId || '') === requestId || String(tx.externalTopupForRequestId || '') === requestId));
+                    if (hasTx) {
+                        // 已找到同一請求的部分交易時，仍核對卡片餘額；只在餘額符合扣款前／扣款後狀態時才補交易。
+                        const existingRecovery = item.recovery;
+                        const existingBundle = existingRecovery && existingRecovery.version === 1 && Array.isArray(existingRecovery.transactions) ? existingRecovery.transactions : [];
+                        if (existingBundle.length && Number.isFinite(Number(existingRecovery.balanceBefore)) && Number.isFinite(Number(existingRecovery.balanceAfter))) {
+                            const existingCard = snapshot.cards.find(c => c && String(c.id) === String(existingRecovery.cardId || item.cardId || ''));
+                            const currentBalance = Number(existingCard && existingCard.balance);
+                            const hasDebit = snapshot.transactions.some(tx => tx && String(tx.externalRequestId || '') === requestId);
+                            if (!existingCard || (!closeEnough(currentBalance, existingRecovery.balanceAfter) &&
+                                !(closeEnough(currentBalance, existingRecovery.balanceBefore) && hasDebit))) {
+                                item.status = 'needs-review'; item.needsReviewAt = new Date().toISOString();
+                                item.needsReviewReason = '雖然找到同一交接的部分交易，但卡片餘額與扣款前／扣款後狀態不一致；需人工核對。';
+                                queueChanged = true; needsReview++; return;
+                            }
+                            if (closeEnough(currentBalance, existingRecovery.balanceBefore) && hasDebit && !closeEnough(currentBalance, existingRecovery.balanceAfter)) {
+                                existingCard.balance = Number(existingRecovery.balanceAfter); snapshotChanged = true;
+                            }
+                        }
+                        existingBundle.forEach(sourceTx => {
+                            if (!sourceTx || sourceTx.id == null) return;
+                            const duplicate = snapshot.transactions.some(tx => tx && (String(tx.id) === String(sourceTx.id) ||
+                                (sourceTx.externalRequestId && String(tx.externalRequestId || '') === String(sourceTx.externalRequestId)) ||
+                                (sourceTx.externalTopupForRequestId && String(tx.externalTopupForRequestId || '') === String(sourceTx.externalTopupForRequestId))));
+                            if (!duplicate) { const tx = JSON.parse(JSON.stringify(sourceTx)); tx.ledgerCloudPending = true; snapshot.transactions.push(tx); snapshotChanged = true; }
+                        });
+                        snapshot.transactions.forEach(tx => {
+                            if (tx && (String(tx.externalRequestId || '') === requestId || String(tx.externalTopupForRequestId || '') === requestId)) tx.ledgerCloudPending = true;
+                        });
+                        if (item.status !== 'completed-local' || item.needsReviewReason) { item.status = 'completed-local'; item.localCommitVerifiedAt = new Date().toISOString(); delete item.needsReviewAt; delete item.needsReviewReason; queueChanged = true; }
+                        return;
+                    }
+                    const recovery = item.recovery;
+                    const txs = recovery && Array.isArray(recovery.transactions) ? recovery.transactions : [];
+                    const card = snapshot.cards.find(c => c && String(c.id) === String(recovery && recovery.cardId || item.cardId || ''));
+                    const valid = recovery && recovery.version === 1 && txs.length && card &&
+                        Number.isFinite(Number(recovery.balanceBefore)) && Number.isFinite(Number(recovery.balanceAfter)) &&
+                        txs.some(tx => tx && String(tx.externalRequestId || '') === requestId);
+                    if (!valid) {
+                        item.status = 'needs-review'; item.needsReviewAt = new Date().toISOString();
+                        item.needsReviewReason = '缺少完整交易復原資料，或本機找不到對應扣款；已停止自動重試，避免重複扣款。';
+                        queueChanged = true; needsReview++; return;
+                    }
+                    const now = Number(card.balance || 0);
+                    if (closeEnough(now, recovery.balanceBefore)) card.balance = Number(recovery.balanceAfter);
+                    else if (!closeEnough(now, recovery.balanceAfter)) {
+                        item.status = 'needs-review'; item.needsReviewAt = new Date().toISOString();
+                        item.needsReviewReason = '卡片餘額與扣款前／扣款後餘額都不一致，需人工核對；沒有再次扣款。';
+                        queueChanged = true; needsReview++; return;
+                    }
+                    txs.forEach(sourceTx => {
+                        if (!sourceTx || sourceTx.id == null) return;
+                        const duplicate = snapshot.transactions.some(tx => tx && (String(tx.id) === String(sourceTx.id) ||
+                            (sourceTx.externalRequestId && String(tx.externalRequestId || '') === String(sourceTx.externalRequestId)) ||
+                            (sourceTx.externalTopupForRequestId && String(tx.externalTopupForRequestId || '') === String(sourceTx.externalTopupForRequestId))));
+                        if (!duplicate) { const tx = JSON.parse(JSON.stringify(sourceTx)); tx.ledgerCloudPending = true; snapshot.transactions.push(tx); snapshotChanged = true; }
+                    });
+                    item.status = 'completed-local'; item.recoveredAt = new Date().toISOString(); item.localCommitVerifiedAt = new Date().toISOString();
+                    item.transactionId = String(item.transactionId || (txs.find(tx => tx && tx.externalRequestId === requestId) || {}).id || '');
+                    item.cardId = String(recovery.cardId); item.cardName = String(recovery.cardName || item.cardName || '');
+                    delete item.needsReviewAt; delete item.needsReviewReason;
+                    queueChanged = true; recovered++; snapshotChanged = true;
+                });
+                if (queueChanged) { try { localStorage.setItem(key, JSON.stringify(items)); } catch (e) { console.warn('電子票證交接佇列狀態保存失敗：', e); } }
+            });
+            if (snapshotChanged) snapshot.lastLedgerLocalUpdateAt = new Date().toISOString();
+            return { recovered, needsReview, changed: snapshotChanged };
+        }
+        function getUnresolvedLedgerOutboxRecoveryItems() {
+            const pending = [];
+            getTransitLedgerOutboxKeys().forEach(key => {
+                try {
+                    const items = JSON.parse(localStorage.getItem(key) || '[]');
+                    if (!Array.isArray(items)) return;
+                    items.forEach(item => {
+                        if (item && item.status === 'needs-review') {
+                            pending.push({ key, requestId: String(item.requestId || ''), item });
+                        }
+                    });
+                } catch (e) {}
+            });
+            return pending;
+        }
+        function getRequestIdsFromTransitSnapshot(snapshot) {
+            const ids = new Set();
+            (snapshot && Array.isArray(snapshot.transactions) ? snapshot.transactions : []).forEach(tx => {
+                if (!tx) return;
+                if (tx.externalRequestId) ids.add(String(tx.externalRequestId));
+                if (tx.externalTopupForRequestId) ids.add(String(tx.externalTopupForRequestId));
+            });
+            return ids;
+        }
+        function preventUnresolvedRecoveryOverwrite(snapshot, actionLabel) {
+            const remoteTransactions = snapshot && Array.isArray(snapshot.transactions) ? snapshot.transactions : [];
+            const confirmedRecoveryIds = new Set();
+            const stillUnresolved = getUnresolvedLedgerOutboxRecoveryItems().filter(entry => {
+                const bundle = entry.item.recovery && Array.isArray(entry.item.recovery.transactions) ? entry.item.recovery.transactions : [];
+                const completeBundle = bundle.length > 0 && bundle.every(expected => expected && remoteTransactions.some(tx => tx && (
+                    (expected.id != null && String(tx.id) === String(expected.id)) ||
+                    (expected.externalRequestId && String(tx.externalRequestId || '') === String(expected.externalRequestId)) ||
+                    (expected.externalTopupForRequestId && String(tx.externalTopupForRequestId || '') === String(expected.externalTopupForRequestId))
+                )));
+                const remoteHasRequest = !!entry.requestId && remoteTransactions.some(tx => tx &&
+                    String(tx.externalRequestId || '') === entry.requestId
+                );
+                // 新版佇列要求整組交易均在雲端；舊版沒有復原副本時，至少要求雲端存在該 requestId。
+                const confirmed = bundle.length ? completeBundle : remoteHasRequest;
+                if (confirmed) confirmedRecoveryIds.add(entry.requestId);
+                return !confirmed;
+            });
+            if (stillUnresolved.length) {
+                throw new Error('目前有 ' + stillUnresolved.length + ' 筆電子票證交接尚未完成核對；可能缺少交易復原資料或卡片餘額不一致。為避免覆蓋可能已扣款的本機餘額，已暫停' + actionLabel + '。請先匯出診斷並核對。');
+            }
+            removeConfirmedLedgerOutboxItems(confirmedRecoveryIds);
+            return true;
+        }
+        function removeConfirmedLedgerOutboxItems(requestIds) {
+            if (!requestIds || !requestIds.size) return;
+            getTransitLedgerOutboxKeys().forEach(key => {
+                try {
+                    const items = JSON.parse(localStorage.getItem(key) || '[]');
+                    if (!Array.isArray(items)) return;
+                    const next = items.filter(item => !requestIds.has(String(item && item.requestId || '')));
+                    if (next.length !== items.length) localStorage.setItem(key, JSON.stringify(next));
+                } catch (e) { console.warn('已確認交接佇列清理失敗，後續可再次核對：', e); }
+            });
+        }
+
+        const saveData = () => { reconcileTransitLedgerOutboxes(appData); localStorage.setItem(DB_KEY, JSON.stringify(appData)); updateHistorySelect(); renderHistory(); };
         
         // === 雲端備份變數 ===
         // 舊版資料備份 GAS 僅作一次性遷移來源：只有共用 GAS 尚無電子票證備份時才會讀取。
@@ -1070,6 +1221,11 @@
                 const latest = JSON.parse(raw);
                 if (latest && Array.isArray(latest.cards) && Array.isArray(latest.transactions)) {
                     appData = { ...appData, ...latest };
+                    const audit = reconcileTransitLedgerOutboxes(appData);
+                    if (audit.changed) {
+                        try { localStorage.setItem(DB_KEY, JSON.stringify(appData)); }
+                        catch (saveError) { console.warn('已復原的帳本扣款暫時無法寫回本機快照，交接佇列仍會保留：', saveError); }
+                    }
                 }
             } catch (e) { console.warn('讀取最新本機票證快照失敗，保留目前記憶體資料：', e); }
             return appData;
@@ -1085,9 +1241,11 @@
             if (!navigator.onLine || !isAdvancedMode()) return false;
             // 先重新讀取同來源其他 PWA 寫入的本機快照，避免使用舊記憶體資料判斷是否有待補傳交易。
             refreshTransitAppDataFromLocalStorage();
+            reconcileTransitLedgerOutboxes(appData);
             const pending = (appData.transactions || []).filter(tx => tx && tx.ledgerCloudPending === true);
             if (!pending.length) return true;
             const groups = new Map();
+            const requiredRequestIds = new Set(pending.filter(tx => tx && (tx.externalRequestId || tx.externalTopupForRequestId)).map(tx => String(tx.externalRequestId || tx.externalTopupForRequestId)));
             pending.forEach(tx => {
                 const source = transitSourceForLedgerApp(tx.sourceApp);
                 if (!source) return;
@@ -1096,6 +1254,7 @@
             });
             if (!groups.size) return false;
             let latest = null;
+            const confirmedRequestIds = new Set();
             for (const [source, transactions] of groups.entries()) {
                 const result = await postTransitSharedGas({
                     action: 'transit_cloud_merge_transactions', source, transactions,
@@ -1103,14 +1262,19 @@
                     advancedModeCloudVerified: true
                 });
                 if (!result.data) throw new Error('雲端沒有回傳合併後的票證資料。');
+                (result.confirmedRequestIds || []).forEach(id => confirmedRequestIds.add(String(id)));
                 latest = result.data;
             }
+            const missingConfirmations = Array.from(requiredRequestIds).filter(id => !confirmedRequestIds.has(id));
+            if (missingConfirmations.length) throw new Error('共用 GAS 尚未明確確認 ' + missingConfirmations.length + ' 筆帳本交接請求；本機資料已保留，稍後再重試。');
             if (latest) {
                 const local = appData;
                 appData = { ...local, ...latest };
                 appData.transactions = Array.isArray(latest.transactions) ? latest.transactions : local.transactions;
                 appData.transactions.forEach(tx => { if (tx) delete tx.ledgerCloudPending; });
                 appData.advancedModeCloudVerified = true;
+                // 僅刪除 GAS 明確回報已在雲端確認的交接請求；單純讀取成功不代表交易已同步。
+                removeConfirmedLedgerOutboxItems(confirmedRequestIds);
                 saveData();
                 renderCards(); renderHistory();
             }
@@ -1180,6 +1344,12 @@
         async function cloudBackup(isAuto = false) {
             if (!isAdvancedMode()) return false;
             refreshTransitAppDataFromLocalStorage();
+            reconcileTransitLedgerOutboxes(appData);
+            const unresolvedRecoveryCount = getUnresolvedLedgerOutboxRecoveryItems().length;
+            if (unresolvedRecoveryCount) {
+                if (!isAuto) showDialog('有 ' + unresolvedRecoveryCount + ' 筆電子票證交接資料尚待核對。為避免完整備份覆蓋仍可復原的交易，請先處理交接核對。', '備份暫停');
+                return false;
+            }
             const hasLedgerPending = (appData.transactions || []).some(tx => tx && tx.ledgerCloudPending === true);
             if (hasLedgerPending) {
                 try {
@@ -1234,6 +1404,8 @@
                 if (btn) { btn.disabled = true; btn.innerHTML = '⏳ 還原中...'; }
                 
                 try {
+                    refreshTransitAppDataFromLocalStorage();
+                    reconcileTransitLedgerOutboxes(appData);
                     const hasLedgerPending = (appData.transactions || []).some(tx => tx && tx.ledgerCloudPending === true);
                     if (hasLedgerPending && !(await flushTransitLedgerPendingTransactions())) {
                         throw new Error('本機尚有帳本扣款交易待同步，請先恢復網路完成核對，再執行雲端還原。');
@@ -1243,6 +1415,7 @@
                     if (result.status === 'success' && result.found !== false && result.data) {
                         const cloudData = typeof result.data === 'string' ? JSON.parse(result.data) : result.data;
                         if (cloudData.cards && cloudData.transactions) {
+                            preventUnresolvedRecoveryOverwrite(cloudData, '雲端還原');
                             appData = { ...appData, ...cloudData };
                             saveData();
                             const restoreMessage = result.migratedFromLegacy
@@ -1272,6 +1445,7 @@
         async function syncTransitDataFromCloudOnStartup() {
             if (!isAdvancedMode()) return false;
             refreshTransitAppDataFromLocalStorage();
+            reconcileTransitLedgerOutboxes(appData);
             const hasLedgerPending = (appData.transactions || []).some(tx => tx && tx.ledgerCloudPending === true);
             if (hasLedgerPending) {
                 try {
@@ -1294,6 +1468,8 @@
                 const cloudTime = Date.parse(cloudData.lastBackupTime || '') || 0;
 
                 if (!localHasData || cloudTime > localTime) {
+                    try { preventUnresolvedRecoveryOverwrite(cloudData, '啟動時雲端資料更新'); }
+                    catch (protectError) { console.warn(protectError.message); return false; }
                     appData = { ...appData, ...cloudData };
                     saveData();
                     return true;
