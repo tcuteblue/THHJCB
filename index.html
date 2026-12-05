@@ -638,6 +638,11 @@
                     <button type="button" class="btn-block btn-primary btn-3d" onclick="applyCalculatorResult()" style="margin-top:9px;margin-bottom:0;">使用此金額</button>
                 </div>
             </div>
+            <div class="form-group" id="modal-date-group" style="display:none;">
+                <label for="modal-date">扣款日期</label>
+                <input type="date" id="modal-date" class="form-control" autocomplete="off">
+                <div style="font-size:12px;color:var(--text-muted);margin-top:5px;">預設今天；交易日期與時間一律採台灣時間。</div>
+            </div>
             <div class="form-group" id="modal-memo-group">
                 <label>消費明細 (選填)</label>
                 <!-- 加入 list 屬性指向 datalist，並關閉預設 autocomplete 以防干擾 -->
@@ -1000,7 +1005,7 @@
                 if (appData.sortPreference === 'balance-desc') { appData.sortPreference = 'balance'; appData.balanceSortDir = 'desc'; }
                 else if (appData.sortPreference === 'balance-asc') { appData.sortPreference = 'balance'; appData.balanceSortDir = 'asc'; }
                 
-                const now = new Date(); const currentYear = now.getFullYear(); const currentMonthKey = `${currentYear}-${now.getMonth()}`;
+                const now = getTaiwanDateTimeParts(); const currentYear = now.year; const currentMonthKey = `${currentYear}-${now.month - 1}`;
                 appData.cards.forEach(c => {
                     if (c.initRegs > 0 && !c.initRegsYear) c.initRegsYear = currentYear;
                     if (c.initTopups > 0 && !c.initTopupsMonth) c.initTopupsMonth = currentMonthKey;
@@ -1185,7 +1190,7 @@
         // === 2. 本機備份 (保留給手動點擊使用) ===
         function exportBackup(isManual = true) {
             appData.lastBackupTime = new Date().toISOString(); saveData(); 
-            const d = new Date(), dateStr = `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+            const d = getTaiwanDateTimeParts(), dateStr = `${d.year}${pad(d.month)}${pad(d.day)}_${pad(d.hour)}${pad(d.minute)}`;
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(appData)], { type: "application/json" })); a.download = `票證備份_${dateStr}.json`;
             document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(a.href);
             if(isManual) showDialog('本機備份檔下載程序已啟動！', '備份完成');
@@ -1492,19 +1497,49 @@
             return await cloudBackup(true);
         }
 
-        // --- 工具函式 ---
-        const pad = n => n.toString().padStart(2, '0');
+        // --- 日期時間一律以台灣時區 Asia/Taipei 為準；ISO 時間戳仍以 UTC 儲存 ---
+        const pad = n => String(n).padStart(2, '0');
+        function getTaiwanDateTimeParts(dateObj = new Date()) {
+            const parts = new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+            }).formatToParts(dateObj);
+            const get = type => Number((parts.find(part => part.type === type) || {}).value || 0);
+            return { year: get('year'), month: get('month'), day: get('day'), hour: get('hour'), minute: get('minute'), second: get('second') };
+        }
+        function getTaiwanDateString(dateObj = new Date()) {
+            const p = getTaiwanDateTimeParts(dateObj);
+            return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
+        }
+        function makeTaiwanTimestampForDate(dateString, referenceNow = new Date()) {
+            const match = String(dateString || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (!match) throw new Error('請選擇有效的扣款日期。');
+            const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
+            const check = new Date(Date.UTC(year, month - 1, day));
+            if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) throw new Error('扣款日期無效。');
+            const nowParts = getTaiwanDateTimeParts(referenceNow);
+            return new Date(Date.UTC(year, month - 1, day, nowParts.hour - 8, nowParts.minute, nowParts.second, referenceNow.getMilliseconds())).toISOString();
+        }
+        function makeTaiwanTimestampFromDateTimeLocal(value) {
+            const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+            if (!match) throw new Error('日期時間格式不正確。');
+            const [year, month, day, hour, minute, second] = match.slice(1).map(v => Number(v || 0));
+            const check = new Date(Date.UTC(year, month - 1, day));
+            if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day || hour > 23 || minute > 59 || second > 59) throw new Error('日期時間無效。');
+            return new Date(Date.UTC(year, month - 1, day, hour - 8, minute, second, 0)).toISOString();
+        }
         const formatDate = (dateObj, inputFormat = false) => {
-            const d = new Date(dateObj), y = d.getFullYear(), m = pad(d.getMonth() + 1), dt = pad(d.getDate()), h = pad(d.getHours()), mn = pad(d.getMinutes());
+            const p = getTaiwanDateTimeParts(new Date(dateObj));
+            const y = p.year, m = pad(p.month), dt = pad(p.day), h = pad(p.hour), mn = pad(p.minute);
             return inputFormat ? `${y}-${m}-${dt}T${h}:${mn}` : `${y}/${m}/${dt} ${h}:${mn}`;
         };
         const formatCardNumber = str => str ? String(str).replace(/[\s-]/g, '').replace(/(.{4})(?!$)/g, '$1-') : '無';
         
         const getTxCount = (cardId, type, checkMonth = false) => {
-            const y = new Date().getFullYear(), m = new Date().getMonth();
+            const now = getTaiwanDateTimeParts();
             return appData.transactions.filter(t => {
-                const d = new Date(t.timestamp);
-                return t.cardId === cardId && t.type === type && d.getFullYear() === y && (!checkMonth || d.getMonth() === m);
+                const d = getTaiwanDateTimeParts(new Date(t.timestamp));
+                return t.cardId === cardId && t.type === type && d.year === now.year && (!checkMonth || d.month === now.month);
             }).length;
         };
 
@@ -1740,8 +1775,8 @@
         // --- 核心功能 ---
         function checkRemindersOnStartup() {
             // 每張卡片每個月只提醒一次：登錄與第一次儲值兩者擇一提醒，完成另一項後不再重複提醒。
-            const now = new Date();
-            const currentMonthKey = `${now.getFullYear()}-${now.getMonth()}`;
+            const now = getTaiwanDateTimeParts();
+            const currentMonthKey = `${now.year}-${now.month - 1}`;
             const reminderCards = [];
 
             appData.cards.forEach(c => {
@@ -1786,7 +1821,7 @@
             const name = document.getElementById('new-card-name').value.trim(), type = document.getElementById('new-card-type').value;
             if (!name) return showDialog('請輸入卡片名稱');
             const isJCB = type === '悠遊卡' ? document.getElementById('new-card-is-jcb').checked : false;
-            const now = new Date();
+            const now = getTaiwanDateTimeParts();
             appData.cards.push({
                 id: Date.now().toString(), type, isJCB, isStarred: false, name,
                 balance: parseInt(document.getElementById('new-card-balance').value) || 0,
@@ -1794,8 +1829,8 @@
                 transitNum: document.getElementById('new-card-transit').value.trim(),
                 initRegs: parseInt(document.getElementById('new-card-regcount').value) || 0,
                 initTopups: parseInt(document.getElementById('new-card-topup-count').value) || 0,
-                initRegsYear: now.getFullYear(),
-                initTopupsMonth: `${now.getFullYear()}-${now.getMonth()}`
+                initRegsYear: now.year,
+                initTopupsMonth: `${now.year}-${now.month - 1}`
             });
             getCustomOrder(); saveData(); renderCards(); triggerAutoBackup();
             ['name', 'credit', 'transit', 'balance', 'topup-count', 'regcount'].forEach(f => document.getElementById(`new-card-${f}`).value = '');
@@ -1805,7 +1840,7 @@
 
         function openEditCardModal(id) {
             const c = appData.cards.find(c => c.id === id); if (!c) return;
-            const now = new Date(); const currentYear = now.getFullYear(); const currentMonthKey = `${currentYear}-${now.getMonth()}`;
+            const now = getTaiwanDateTimeParts(); const currentYear = now.year; const currentMonthKey = `${currentYear}-${now.month - 1}`;
             const effectiveInitRegs = (c.initRegsYear === currentYear) ? (c.initRegs || 0) : 0;
             const effectiveInitTopups = (c.initTopupsMonth === currentMonthKey) ? (c.initTopups || 0) : 0;
 
@@ -1840,8 +1875,8 @@
             const now = new Date();
             const newRegs = parseInt(document.getElementById('edit-card-regcount').value) || 0;
             const newTopups = parseInt(document.getElementById('edit-card-topup-count').value) || 0;
-            if (c.initRegs !== newRegs) { c.initRegs = newRegs; c.initRegsYear = now.getFullYear(); }
-            if (c.initTopups !== newTopups) { c.initTopups = newTopups; c.initTopupsMonth = `${now.getFullYear()}-${now.getMonth()}`; }
+            if (c.initRegs !== newRegs) { c.initRegs = newRegs; c.initRegsYear = now.year; }
+            if (c.initTopups !== newTopups) { c.initTopups = newTopups; c.initTopupsMonth = `${now.year}-${now.month - 1}`; }
 
             const newBal = parseInt(document.getElementById('edit-card-balance').value);
             if (!isNaN(newBal) && newBal >= 0 && newBal !== c.balance) { addTx(c.id, '校正', newBal - c.balance, '系統手動校正餘額'); c.balance = newBal; }
@@ -2046,22 +2081,8 @@
         }
 
         function makeTimestampForLedgerDate(dateString, timeZoneMode) {
-            const match = String(dateString || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
-            if (!match) throw new Error('個人雲帳本傳入的日期格式不正確');
-            const year = Number(match[1]), month = Number(match[2]), day = Number(match[3]);
-            const check = new Date(Date.UTC(year, month - 1, day));
-            if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) throw new Error('個人雲帳本傳入的日期無效');
-
-            const now = new Date();
-            let hour = now.getHours(), minute = now.getMinutes(), second = now.getSeconds(), millisecond = now.getMilliseconds();
-            if (timeZoneMode === 'tw') {
-                const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(now);
-                const part = type => Number((parts.find(p => p.type === type) || {}).value || 0);
-                hour = part('hour'); minute = part('minute'); second = part('second');
-                // 用台灣日期與台灣現在時刻組成 ISO；票證管家在台灣裝置上顯示時會是帳本指定日期。
-                return new Date(Date.UTC(year, month - 1, day, hour - 8, minute, second, millisecond)).toISOString();
-            }
-            return new Date(year, month - 1, day, hour, minute, second, millisecond).toISOString();
+            // 不論來源帳本使用何種裝置時區，電子票證交易一律以 Asia/Taipei 建立時間。
+            return makeTaiwanTimestampForDate(dateString);
         }
 
         // 個人雲帳本扣款交接進度提示：接收、查詢、選卡及執行期間顯示。
@@ -2152,7 +2173,7 @@
                             action: 'complete_transit_handoff', requestId,
                             claimToken: request.claimToken,
                             transactionId: String(existingTx.id), cardId: existingCard.id,
-                            cardName: existingCard.name || '', completedAmount: Number(existingTx.amount), completedDate: request.date
+                            cardName: existingCard.name || '', completedAmount: Number(existingTx.amount), completedDate: getTaiwanDateString(new Date(existingTx.timestamp))
                         });
                     }
                 } catch (e) {
@@ -2274,6 +2295,8 @@
             const amount = Number(externalLedgerRequest.amount);
             setActionModalCalculatorMode(false);
             document.getElementById('modal-amount').value = String(amount);
+            document.getElementById('modal-date').value = String(externalLedgerRequest.ticketDate || getTaiwanDateString());
+            document.getElementById('modal-date-group').style.display = 'block';
             const memoInput = document.getElementById('modal-memo');
             memoInput.value = String(externalLedgerRequest.memo || '');
             // 個人雲帳本交接只鎖定原始金額；電子票證消費明細必須允許修改，並可使用扣款待選詞。
@@ -2322,8 +2345,9 @@
             window.location.assign('https://tcuteblue.github.io/THHPAB/');
         }
 
-        async function completeExternalLedgerRequest(transaction, card, claimToken) {
+        async function completeExternalLedgerRequest(transaction, card, claimToken, completedDate) {
             if (!externalLedgerRequest || !transaction) return;
+            const finalTicketDate = completedDate || getTaiwanDateString(new Date(transaction.timestamp));
             const result = await callLedgerHandoffGas({
                 action: 'complete_transit_handoff',
                 requestId: externalLedgerRequest.requestId,
@@ -2332,7 +2356,7 @@
                 cardId: card.id,
                 cardName: card.name,
                 completedAmount: Number(transaction.amount),
-                completedDate: externalLedgerRequest.date
+                completedDate: finalTicketDate
             });
             cacheLedgerRequest(result.data);
             externalLedgerRequest = null;
@@ -2342,12 +2366,23 @@
 
         // ===== 個人雲帳本交接功能結束 =====
 
+        (function bindTicketDatePersistence() {
+            const dateInput = document.getElementById('modal-date');
+            if (!dateInput || dateInput.dataset.ticketDateBound === '1') return;
+            dateInput.dataset.ticketDateBound = '1';
+            dateInput.addEventListener('change', () => {
+                if (!externalLedgerRequest || !externalLedgerRequest.requestId) return;
+                externalLedgerRequest.ticketDate = dateInput.value;
+                try { cacheLedgerRequest(externalLedgerRequest); } catch (e) { console.warn('扣款日期暫存失敗：', e); }
+            });
+        })();
+
         function openActionModal(id, type) {
             currentAction = { cardId: id, type };
             captureCardViewport(id);
             if (type === '登錄') {
                 const c = appData.cards.find(card => card.id === id);
-                const effectiveInitRegs = (c.initRegsYear === new Date().getFullYear()) ? (c.initRegs || 0) : 0;
+                const effectiveInitRegs = (c.initRegsYear === getTaiwanDateTimeParts().year) ? (c.initRegs || 0) : 0;
                 const displayRegs = effectiveInitRegs + getTxCount(id, '登錄', false);
                 
                 if (displayRegs >= 3) return showDialog('⛔ 本年度登錄已達 3 次上限！');
@@ -2359,6 +2394,8 @@
             } else {
                 document.getElementById('modal-title').innerText = '輸入扣款';
                 document.getElementById('external-deduction-context').style.display = 'none';
+                document.getElementById('modal-date-group').style.display = 'block';
+                document.getElementById('modal-date').value = getTaiwanDateString();
                 setActionModalCalculatorMode(false);
                 document.getElementById('modal-amount').value = ''; document.getElementById('modal-memo').value = ''; document.getElementById('modal-memo').readOnly = false; calculatorExpression = ''; calculatorJustEvaluated = false; updateCalculatorDisplay();
                 
@@ -2374,6 +2411,7 @@
             closeModal('topup-option-modal');
             document.getElementById('modal-title').innerText = '輸入手動儲值';
             document.getElementById('external-deduction-context').style.display = 'none';
+            document.getElementById('modal-date-group').style.display = 'none';
             setActionModalCalculatorMode(false);
             document.getElementById('modal-amount').value = ''; document.getElementById('modal-memo').value = ''; document.getElementById('modal-memo').readOnly = false; calculatorExpression = ''; calculatorJustEvaluated = false; updateCalculatorDisplay();
             
@@ -2391,6 +2429,13 @@
             }
             const amt = Number(document.getElementById('modal-amount').value);
             if (!Number.isFinite(amt) || amt <= 0) return showDialog('請輸入有效金額');
+            const isTicketDebit = currentAction && currentAction.type === '扣款';
+            const selectedTicketDate = isTicketDebit ? String(document.getElementById('modal-date').value || '') : '';
+            let ticketTimestamp = null;
+            if (isTicketDebit) {
+                try { ticketTimestamp = makeTaiwanTimestampForDate(selectedTicketDate); }
+                catch (dateError) { return showDialog(dateError.message || '請選擇有效的扣款日期', '扣款日期錯誤'); }
+            }
             if (isExternalLedger && amt !== Number(externalLedgerRequest.amount)) {
                 return showDialog('這筆金額由個人雲帳本帶入，不能在電子票證管家中更改。請返回帳本修改後重新傳送。', '金額不一致');
             }
@@ -2429,7 +2474,7 @@
 
                     const card = appData.cards.find(c => String(c.id) === String(currentAction.cardId));
                     if (!card) throw new Error('找不到所選電子票證');
-                    const timestamp = makeTimestampForLedgerDate(request.date, request.timeZone);
+                    const timestamp = ticketTimestamp || makeTimestampForLedgerDate(selectedTicketDate, 'tw');
                     const autoTopupEstimate = card.balance - amt < 0 ? Math.ceil(Math.abs(card.balance - amt) / 500) * 500 : 0;
                     const tx = executeAction(currentAction.cardId, '扣款', amt, document.getElementById('modal-memo').value.trim(), {
                         timestamp,
@@ -2443,7 +2488,7 @@
                     if (!ticketBackupOk) throw new Error('扣款已記錄在目前裝置，但電子票證雲端備份失敗；請先恢復網路，不要重複扣款');
                     try {
                         showTransitHandoffProgress('雲端備份完成', '正在回報個人雲帳本扣款交接結果。', 3);
-                        await completeExternalLedgerRequest(tx, card, claimToken);
+                        await completeExternalLedgerRequest(tx, card, claimToken, selectedTicketDate);
                     } catch (completeError) {
                         // 扣款已存在本機交易紀錄；保留處理鎖，重新開啟時會先比對交易 ID，不會再扣一次。
                         externalLedgerRequest = null;
@@ -2457,7 +2502,7 @@
                     hideTransitHandoffProgress();
                     closeModal('action-modal');
                     const autoTopupNotice = autoTopupEstimate > 0 ? `\n扣款後餘額為負數，已依原規則自動儲值 NT$ ${autoTopupEstimate.toLocaleString()}。` : '';
-                    showExternalLedgerResultDialog(`已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。\n交易日期沿用個人雲帳本：${request.date}${autoTopupNotice}`, '電子票證扣款完成');
+                    showExternalLedgerResultDialog(`已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。\n電子票證交易日期：${selectedTicketDate}${autoTopupNotice}`, '電子票證扣款完成');
                 } catch (e) {
                     hideTransitHandoffProgress();
                     externalDeductionProcessing = false;
@@ -2482,7 +2527,8 @@
                 }
                 return;
             }
-            executeAction(currentAction.cardId, currentAction.type, amt, document.getElementById('modal-memo').value.trim());
+            const actionOptions = isTicketDebit ? { timestamp: ticketTimestamp } : {};
+            executeAction(currentAction.cardId, currentAction.type, amt, document.getElementById('modal-memo').value.trim(), actionOptions);
             closeModal('action-modal');
         }
 
@@ -2570,7 +2616,7 @@
                     c.balance -= amt;
                 } else if (t.type === '儲值') c.balance += amt;
             }
-            t.amount = amt; t.timestamp = new Date(dt).toISOString(); t.memo = document.getElementById('edit-memo').value.trim();
+            t.amount = amt; t.timestamp = makeTaiwanTimestampFromDateTimeLocal(dt); t.memo = document.getElementById('edit-memo').value.trim();
             saveData(); renderCards(); triggerAutoBackup(); closeModal('edit-modal');
         }
 
@@ -2638,7 +2684,7 @@
             }
 
             let sorted = [...filteredCards];
-            const now = new Date(); const currentYear = now.getFullYear(); const currentMonthKey = `${currentYear}-${now.getMonth()}`;
+            const now = getTaiwanDateTimeParts(); const currentYear = now.year; const currentMonthKey = `${currentYear}-${now.month - 1}`;
             const getSortRegs = id => { const c = appData.cards.find(card => card.id===id); return (c.initRegsYear === currentYear ? (c.initRegs || 0) : 0) + getTxCount(id, '登錄', false); };
             
             // 先依目前的基礎排序排列，再將有星號的卡片穩定移至前段。
@@ -2685,8 +2731,8 @@
                 const displayTopups = effectiveInitTopups + realThisMonthTopups;
                 const displayRegs = isJCB ? (effectiveInitRegs + realThisYearRegs) : null;
                 const needsTopup = realThisMonthRegs > 0 && displayTopups === 0;
-                const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-                const isUrgent = needsTopup && (daysInMonth - now.getDate() <= 3);
+                const daysInMonth = new Date(Date.UTC(now.year, now.month, 0)).getUTCDate();
+                const isUrgent = needsTopup && (daysInMonth - now.day <= 3);
                 return { ...c, isJCB, displayTopups, displayRegs, needsTopup, isUrgent, cls: c.type === '悠遊卡' ? 'type-easy' : (c.type === '一卡通' ? 'type-ipass' : 'type-icash'), starCls: c.isStarred ? 'active' : '', cred: formatCardNumber(c.creditNum), trans: formatCardNumber(c.transitNum), displayName, isTruncated };
             });
 
@@ -2770,7 +2816,7 @@
 
             const groups = {};
             txs.forEach(t => {
-                const d = new Date(t.timestamp); const key = `${d.getFullYear()}年${pad(d.getMonth()+1)}月`;
+                const d = getTaiwanDateTimeParts(new Date(t.timestamp)); const key = `${d.year}年${pad(d.month)}月`;
                 if (!groups[key]) groups[key] = { count: 0, items: [] };
                 groups[key].count++; groups[key].items.push(t);
             });
@@ -2829,7 +2875,7 @@
         }
 
         function exportTxt() {
-            const now = new Date(); const currentYear = now.getFullYear(); const currentMonthKey = `${currentYear}-${now.getMonth()}`;
+            const now = getTaiwanDateTimeParts(); const currentYear = now.year; const currentMonthKey = `${currentYear}-${now.month - 1}`;
             let txt = `【電子票證卡片資訊】\n產出時間：${formatDate(now)}\n\n`;
 
             appData.cards.forEach(c => {
@@ -2843,10 +2889,10 @@
                 if (topupTxs.length > 0) latestDate = new Date(topupTxs[0].timestamp);
                 if (c.initTopups > 0 && c.initTopupsMonth) {
                     const [initY, initM] = c.initTopupsMonth.split('-');
-                    const initDate = new Date(initY, initM, 1);
+                    const initDate = new Date(Date.UTC(Number(initY), Number(initM), 1));
                     if (!latestDate || initDate > latestDate) latestDate = initDate;
                 }
-                if (latestDate) lastTopupStr = `${latestDate.getFullYear()}/${pad(latestDate.getMonth() + 1)}`;
+                if (latestDate) lastTopupStr = `${getTaiwanDateTimeParts(latestDate).year}/${pad(getTaiwanDateTimeParts(latestDate).month)}`;
 
                 txt += `========================================\n💳 卡片：${c.name} (${c.type})\n💰 餘額：$${c.balance.toLocaleString()}\n⚡ 儲值：本月 ${displayTopups} 次 (最後儲值：${lastTopupStr})\n`;
                 if (isJCB) txt += `🔖 登錄：本年 ${displayRegs} 次\n`;
@@ -2854,7 +2900,7 @@
             txt += `========================================\n`;
 
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: "text/plain;charset=utf-8" })); 
-            a.download = `卡片資訊匯出_${currentYear}${pad(now.getMonth()+1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}.txt`;
+            a.download = `卡片資訊匯出_${currentYear}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}.txt`;
             document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(a.href);
             
             showDialog('卡片純文字資訊已成功匯出！', '匯出完成');
