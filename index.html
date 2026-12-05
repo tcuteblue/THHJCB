@@ -1147,7 +1147,7 @@
                 return !confirmed;
             });
             if (stillUnresolved.length) {
-                throw new Error('目前有 ' + stillUnresolved.length + ' 筆電子票證交接尚未完成核對；可能缺少交易復原資料或卡片餘額不一致。為避免覆蓋可能已扣款的本機餘額，已暫停' + actionLabel + '。請先匯出診斷並核對。');
+                throw new Error('目前有 ' + stillUnresolved.length + ' 筆電子票證交接尚未完成核對；可能缺少交易復原資料或卡片餘額不一致。為避免覆蓋可能已扣款的本機餘額，已暫停' + actionLabel + '。請回到來源帳本開啟「電子票證交接與同步明細」核對。');
             }
             removeConfirmedLedgerOutboxItems(confirmedRecoveryIds);
             return true;
