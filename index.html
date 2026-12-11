@@ -2674,7 +2674,7 @@
                     autoTopupAmount = Math.ceil(Math.abs(c.balance) / 500) * 500;
                     c.balance += autoTopupAmount;
                     // 若來自帳本，補足餘額的自動儲值也沿用同一個帳目日期（時間略早 1ms）。
-                    addTx(id, '儲值', autoTopupAmount, '負數餘額自動儲值（每次 NT$500 或其倍數）', options.externalRequestId ? '_ledger_topup_' + String(options.externalRequestId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '_topup', -1, timestampOverride);
+                    addTx(id, '儲值', autoTopupAmount, '負數餘額自動儲值（每次 NT$500 或其倍數）', options.externalRequestId ? '_ledger_topup_' + String(options.externalRequestId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '_topup', -1, timestampOverride, { linkedDeductionId: mainTransaction.id, autoTopup: true });
                 }
             } else {
                 if (type === '儲值') c.balance += amount;
@@ -2733,7 +2733,7 @@
             if (c) {
                 if (t.type === '扣款') c.balance += t.amount; else if (['儲值', '校正'].includes(t.type)) c.balance -= t.amount;
                 if (t.type === '扣款') {
-                    if (c.balance < amt) { const topup = Math.ceil((amt - c.balance)/500)*500; c.balance += topup; addTx(c.id, '儲值', topup, '自動儲值', '_topup_edit'); }
+                    if (c.balance < amt) { const topup = Math.ceil((amt - c.balance)/500)*500; c.balance += topup; addTx(c.id, '儲值', topup, '自動儲值', '_topup_edit', 0, null, { linkedDeductionId: t.id, autoTopup: true }); }
                     c.balance -= amt;
                 } else if (t.type === '儲值') c.balance += amt;
             }
@@ -2741,13 +2741,48 @@
             saveData(); renderCards(); triggerAutoBackup(); closeModal('edit-modal');
         }
 
+        // 找出某筆扣款所連動的自動儲值。新紀錄使用 linkedDeductionId 精確關聯；
+        // 舊版紀錄則僅在卡片、專用自動儲值備註、ID 標記及時間都吻合時才補做辨識。
+        function getLinkedAutoTopups(deduction) {
+            if (!deduction || deduction.type !== '扣款') return [];
+            const linked = appData.transactions.filter(tx =>
+                tx.type === '儲值' && String(tx.linkedDeductionId || '') === String(deduction.id)
+            );
+            const linkedIds = new Set(linked.map(tx => String(tx.id)));
+            const deductionTime = new Date(deduction.timestamp).getTime();
+            const legacy = appData.transactions.filter(tx => {
+                if (tx.type !== '儲值' || String(tx.cardId) !== String(deduction.cardId) || linkedIds.has(String(tx.id))) return false;
+                if (tx.memo !== '負數餘額自動儲值（每次 NT$500 或其倍數）') return false;
+                const txId = String(tx.id || '');
+                if (!(/_topup(?:$|_)/.test(txId) || txId.includes('_ledger_topup_'))) return false;
+                const txTime = new Date(tx.timestamp).getTime();
+                return Number.isFinite(txTime) && Number.isFinite(deductionTime) && Math.abs(txTime - deductionTime) <= 3000;
+            });
+            return linked.concat(legacy);
+        }
+
         function deleteTransaction(id) {
-            const idx = appData.transactions.findIndex(t => t.id === id); if (idx === -1) return;
-            showDialog('確定刪除此記錄？\n(系統將自動回復餘額)', '刪除紀錄', true, (res) => {
+            const idx = appData.transactions.findIndex(t => String(t.id) === String(id)); if (idx === -1) return;
+            const target = appData.transactions[idx];
+            const linkedTopups = target.type === '扣款' ? getLinkedAutoTopups(target) : [];
+            const linkedTotal = linkedTopups.reduce((sum, tx) => sum + Math.abs(Number(tx.amount) || 0), 0);
+            const confirmMessage = linkedTopups.length
+                ? `確定刪除此筆扣款紀錄？\n系統也會一併刪除連動的 ${linkedTopups.length} 筆自動儲值（共 NT$ ${linkedTotal.toLocaleString()}）。\n刪除後會自動回復餘額。`
+                : '確定刪除此記錄？\n(系統將自動回復餘額)';
+            showDialog(confirmMessage, '刪除紀錄', true, (res) => {
                 if(res){
-                    const t = appData.transactions[idx], c = appData.cards.find(c => c.id === t.cardId);
-                    if (c) { if (t.type === '扣款') c.balance += t.amount; else if (['儲值', '校正'].includes(t.type)) c.balance -= t.amount; }
-                    appData.transactions.splice(idx, 1); saveData(); renderCards(); triggerAutoBackup();
+                    const t = appData.transactions.find(x => String(x.id) === String(id));
+                    if (!t) return;
+                    const topupsToDelete = t.type === '扣款' ? getLinkedAutoTopups(t) : [];
+                    const c = appData.cards.find(card => String(card.id) === String(t.cardId));
+                    if (c) {
+                        if (t.type === '扣款') c.balance += Number(t.amount) || 0;
+                        else if (['儲值', '校正'].includes(t.type)) c.balance -= Number(t.amount) || 0;
+                        topupsToDelete.forEach(tx => { c.balance -= Number(tx.amount) || 0; });
+                    }
+                    const deleteIds = new Set([String(t.id), ...topupsToDelete.map(tx => String(tx.id))]);
+                    appData.transactions = appData.transactions.filter(tx => !deleteIds.has(String(tx.id)));
+                    saveData(); renderCards(); triggerAutoBackup();
                 }
             });
         }
