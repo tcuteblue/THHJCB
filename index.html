@@ -216,6 +216,29 @@
         .val-num { font-family: 'Roboto Mono', ui-monospace, 'Courier New', monospace; font-weight: 700; color: var(--text-main);}
         .star-btn { cursor: pointer; color: #cbd5e1; font-size:21px; margin: 0 4px; transition: 0.2s; user-select: none; } 
         .star-btn.active { color: var(--warning-color); }
+        .star-feedback-toast {
+            position: fixed;
+            left: 50%;
+            bottom: calc(82px + env(safe-area-inset-bottom));
+            z-index: 1200;
+            max-width: calc(100vw - 32px);
+            padding: 11px 17px;
+            border-radius: 999px;
+            background: var(--text-main);
+            color: #fff;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, .22);
+            font-size: 14px;
+            font-weight: 700;
+            line-height: 1.35;
+            text-align: center;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            pointer-events: none;
+            opacity: 0;
+            transform: translate(-50%, 10px);
+            transition: opacity .18s ease, transform .18s ease;
+        }
+        .star-feedback-toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
         .overview-abnormal-slot { display:inline-flex; align-items:center; justify-content:center; width:22px; min-width:22px; height:22px; vertical-align:middle; flex-shrink:0; }
         .abnormal-indicator { padding:0; border:0; background:transparent; color:#dc2626; font-size:18px; line-height:1; cursor:pointer; border-radius:4px; }
         .abnormal-indicator:focus-visible { outline:2px solid var(--danger-color); outline-offset:2px; }
@@ -592,6 +615,7 @@
 
     <!-- 無文字浮動回頂部按鈕：僅在卡片頁向下捲動時顯示 -->
     <button id="back-to-top-btn" class="back-to-top-btn" type="button" aria-label="回到頂部" title="回到頂部" aria-hidden="true" tabindex="-1" onclick="scrollToTop()">↑</button>
+    <div id="star-feedback-toast" class="star-feedback-toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
     <!-- 通用確認與警告對話框 -->
     <div class="modal-overlay" id="dialog-modal" style="z-index: 100;">
@@ -774,6 +798,9 @@
         let allowAppExit = false;
         // 記錄開始操作時卡片在畫面中的垂直位置，排序改變後仍停留在同一張卡片。
         let cardViewportAnchor = null;
+        let starFeedbackTimer = null;
+        // 僅供本次操作交接儲值結果使用，不寫入 appData／雲端資料。
+        let lastActionTopupReceipt = null;
         // 每次完整載入程式只彈出一次；切換頁面或從背景返回不會重新觸發。
         let startupReminderShownThisLaunch = false;
 
@@ -782,7 +809,13 @@
         function showDialog(message, title = '提示', isConfirm = false, callback = null) {
             document.getElementById('dialog-title').innerText = title;
             document.getElementById('dialog-title').style.color = isConfirm ? 'var(--warning-color)' : 'var(--primary-color)';
-            document.getElementById('dialog-message').innerText = message;
+            const dialogBox = document.querySelector('#dialog-modal .modal');
+            if (dialogBox) dialogBox.style.maxWidth = '300px';
+            const messageElement = document.getElementById('dialog-message');
+            messageElement.replaceChildren();
+            messageElement.textContent = message;
+            messageElement.style.textAlign = 'center';
+            messageElement.style.lineHeight = '1.5';
             const btnContainer = document.getElementById('dialog-buttons');
             btnContainer.innerHTML = '';
             
@@ -798,6 +831,67 @@
             document.getElementById('dialog-modal').style.display = 'flex';
         }
         function closeDialog(result) { closeModal('dialog-modal'); if (dialogCallback) dialogCallback(result); }
+
+        function showTopupResultDialog(receipt, options = {}) {
+            if (!receipt || !Number.isFinite(Number(receipt.amount)) || Number(receipt.amount) <= 0) return;
+            const title = options.title || receipt.title || '儲值成功';
+            const titleElement = document.getElementById('dialog-title');
+            titleElement.textContent = title;
+            titleElement.style.color = 'var(--success-color)';
+            const dialogBox = document.querySelector('#dialog-modal .modal');
+            if (dialogBox) dialogBox.style.maxWidth = '340px';
+
+            const message = document.getElementById('dialog-message');
+            message.replaceChildren();
+            message.style.textAlign = 'left';
+            message.style.lineHeight = '1.5';
+            message.style.marginBottom = '20px';
+
+            if (options.note) {
+                const note = document.createElement('div');
+                note.textContent = options.note;
+                note.style.cssText = 'padding:9px 10px;margin-bottom:10px;border-radius:9px;background:var(--primary-light);color:var(--primary-dark);font-size:14px;line-height:1.5;';
+                message.appendChild(note);
+            }
+
+            const rows = [
+                ['卡片名稱', String(receipt.cardName || '未命名卡片')],
+                ['儲值前餘額', `NT$ ${Number(receipt.balanceBefore).toLocaleString()}`],
+                ['本次實際儲值', `+NT$ ${Number(receipt.amount).toLocaleString()}`],
+                ['儲值後餘額', `NT$ ${Number(receipt.balanceAfter).toLocaleString()}`]
+            ];
+            rows.forEach(([label, value], index) => {
+                const row = document.createElement('div');
+                row.style.cssText = `display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:9px 2px;${index < rows.length - 1 ? 'border-bottom:1px solid var(--border-color);' : ''}`;
+                const labelElement = document.createElement('span');
+                labelElement.textContent = label;
+                labelElement.style.cssText = 'color:var(--text-muted);font-size:14px;flex:0 0 auto;';
+                const valueElement = document.createElement('strong');
+                valueElement.textContent = value;
+                valueElement.style.cssText = 'color:var(--text-main);font-size:15px;text-align:right;overflow-wrap:anywhere;';
+                if (index === 2) valueElement.style.color = 'var(--success-color)';
+                row.append(labelElement, valueElement);
+                message.appendChild(row);
+            });
+
+            const buttonContainer = document.getElementById('dialog-buttons');
+            buttonContainer.innerHTML = options.returnToPersonalLedger
+                ? `<button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button><button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="returnToPersonalLedger()">返回個人雲帳本</button>`
+                : `<button class="btn-block btn-primary btn-3d" style="margin-bottom:0;" onclick="closeModal('dialog-modal')">確定</button>`;
+            document.getElementById('dialog-modal').style.display = 'flex';
+        }
+
+        function showStarFeedback(message) {
+            const toast = document.getElementById('star-feedback-toast');
+            if (!toast) return;
+            toast.textContent = message;
+            toast.classList.add('is-visible');
+            if (starFeedbackTimer) clearTimeout(starFeedbackTimer);
+            starFeedbackTimer = setTimeout(() => {
+                toast.classList.remove('is-visible');
+                starFeedbackTimer = null;
+            }, 2400);
+        }
 
         function isIOS() { return (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) && !window.MSStream; }
         function isPWA() { return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true; }
@@ -1574,7 +1668,22 @@
             document.getElementById(`${prefix}-regcount-group`).style.display = (isYoyo && document.getElementById(`${prefix}-is-jcb`).checked) ? 'block' : 'none';
         }
 
-        function toggleStar(e, id) { e.stopPropagation(); const c = appData.cards.find(c => c.id === id); if (c) { c.isStarred = !c.isStarred; saveData(); renderCards(); triggerAutoBackup(); } }
+        function toggleStar(e, id) {
+            if (e) { e.preventDefault(); e.stopPropagation(); }
+            const card = appData.cards.find(item => String(item.id) === String(id));
+            if (!card) return;
+            const nowStarred = !Boolean(card.isStarred);
+            card.isStarred = nowStarred;
+            const cardName = String(card.name || '此卡片');
+            const feedback = nowStarred
+                ? `已將「${cardName}」加入常用`
+                : `已取消「${cardName}」的常用標記`;
+            saveData();
+            renderCards();
+            triggerAutoBackup();
+            // 在卡片重新排序及重繪後顯示，避免提示跟著原卡片節點一起消失。
+            requestAnimationFrame(() => showStarFeedback(feedback));
+        }
         function scrollToCard(id) { const el = document.getElementById('card-view-' + id); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.style.boxShadow = '0 0 0 3px var(--primary-color)'; setTimeout(() => el.style.boxShadow = '0 4px 15px rgba(0, 0, 0, 0.06)', 1500); } }
 
         // 開啟扣款／儲值／登錄操作時，先記住該卡片目前在視窗中的位置。
@@ -1815,7 +1924,7 @@
             const escapeAttr = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
             const safeId = escapeAttr(card.id);
             const safeName = escapeAttr(card.name);
-            return `<button type="button" class="overview-abnormal-slot abnormal-indicator" data-card-id="${safeId}" aria-label="查看${safeName}異常紀錄" title="點擊查看異常日期與備註">&#9888;&#65038;</button>`;
+            return `<button type="button" class="overview-abnormal-slot abnormal-indicator" data-card-id="${safeId}" aria-label="查看${safeName}異常紀錄" title="點擊查看異常日期與備註"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" focusable="false"><path d="M12 2.6 1.5 21h21L12 2.6Z" fill="#dc2626"/><path d="M12 8v6.2" stroke="#fde047" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.3" r="1.25" fill="#fde047"/></svg></button>`;
         }
 
         function bindAbnormalIndicatorEvents(root) {
@@ -2412,7 +2521,13 @@
         function showExternalLedgerResultDialog(message, title) {
             document.getElementById('dialog-title').innerText = title || '個人雲帳本扣款';
             document.getElementById('dialog-title').style.color = 'var(--primary-color)';
-            document.getElementById('dialog-message').innerText = message;
+            const dialogBox = document.querySelector('#dialog-modal .modal');
+            if (dialogBox) dialogBox.style.maxWidth = '300px';
+            const messageElement = document.getElementById('dialog-message');
+            messageElement.replaceChildren();
+            messageElement.textContent = message;
+            messageElement.style.textAlign = 'center';
+            messageElement.style.lineHeight = '1.5';
             const buttons = document.getElementById('dialog-buttons');
             buttons.innerHTML = `
                 <button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button>
@@ -2528,6 +2643,7 @@
                 await new Promise(resolve => setTimeout(resolve, 30));
                 let request = externalLedgerRequest;
                 let claimToken = '';
+                let committedTopupReceipt = null;
                 try {
                     // GAS 以 ScriptLock 原子化取得請求處理權，跨瀏覽器／獨立 PWA 也不會同時領取。
                     const claimResult = await callLedgerHandoffGas({ action: 'claim_transit_handoff', requestId: request.requestId });
@@ -2558,13 +2674,13 @@
                     const card = appData.cards.find(c => String(c.id) === String(currentAction.cardId));
                     if (!card) throw new Error('找不到所選電子票證');
                     const timestamp = ticketTimestamp || makeTimestampForLedgerDate(selectedTicketDate, 'tw');
-                    const autoTopupEstimate = card.balance - amt < 0 ? Math.ceil(Math.abs(card.balance - amt) / 500) * 500 : 0;
                     const tx = executeAction(currentAction.cardId, '扣款', amt, document.getElementById('modal-memo').value.trim(), {
                         timestamp,
                         externalRequestId: request.requestId,
                         sourceRecordId: request.sourceRecordId,
                         sourceApp: '個人雲帳本'
                     });
+                    committedTopupReceipt = lastActionTopupReceipt ? { ...lastActionTopupReceipt } : null;
                     if (!tx) throw new Error('扣款交易未能保存');
                     showTransitHandoffProgress('扣款紀錄已寫入', '正在備份電子票證資料，請勿關閉程式或重複操作。', 3);
                     const ticketBackupOk = await flushTransitCloudBackupNow();
@@ -2579,13 +2695,28 @@
                         hideTransitHandoffProgress();
                         closeModal('action-modal');
                         // 保留網址上的 requestId；重新載入時會先檢查本機 externalRequestId，再補回雲端完成狀態。
-                        showExternalLedgerResultDialog('扣款已寫入電子票證本機歷史紀錄，但雲端完成回報暫時失敗。請查看歷史記錄，不要再次扣款。恢復網路後重新載入此頁即可補回狀態。', '扣款已記錄，待回報雲端');
+                        if (committedTopupReceipt) {
+                            showTopupResultDialog(committedTopupReceipt, {
+                                title: '自動儲值已記錄',
+                                note: '扣款與自動儲值已寫入本機，但雲端完成回報暫時失敗。請勿重複扣款；恢復網路後重新載入此頁即可補回狀態。',
+                                returnToPersonalLedger: true
+                            });
+                        } else {
+                            showExternalLedgerResultDialog('扣款已寫入電子票證本機歷史紀錄，但雲端完成回報暫時失敗。請查看歷史記錄，不要再次扣款。恢復網路後重新載入此頁即可補回狀態。', '扣款已記錄，待回報雲端');
+                        }
                         return;
                     }
                     hideTransitHandoffProgress();
                     closeModal('action-modal');
-                    const autoTopupNotice = autoTopupEstimate > 0 ? `\n扣款後餘額為負數，已依原規則自動儲值 NT$ ${autoTopupEstimate.toLocaleString()}。` : '';
-                    showExternalLedgerResultDialog(`已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。\n電子票證交易日期：${selectedTicketDate}${autoTopupNotice}`, '電子票證扣款完成');
+                    if (committedTopupReceipt) {
+                        showTopupResultDialog(committedTopupReceipt, {
+                            title: '自動儲值成功',
+                            note: `已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。電子票證交易日期：${selectedTicketDate}`,
+                            returnToPersonalLedger: true
+                        });
+                    } else {
+                        showExternalLedgerResultDialog(`已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。\n電子票證交易日期：${selectedTicketDate}`, '電子票證扣款完成');
+                    }
                 } catch (e) {
                     hideTransitHandoffProgress();
                     externalDeductionProcessing = false;
@@ -2595,7 +2726,15 @@
                         // 重新載入後會先比對 externalRequestId、補做雲端備份及完成回報，不會再扣一次。
                         externalLedgerRequest = null;
                         closeModal('action-modal');
-                        showExternalLedgerResultDialog('電子票證扣款交易已寫入目前裝置，但雲端備份或交接回報尚未完成。請先恢復網路並重新載入此頁；系統會先比對原交易、補做備份，不會再次扣款。', '扣款已記錄，待同步');
+                        if (committedTopupReceipt) {
+                            showTopupResultDialog(committedTopupReceipt, {
+                                title: '自動儲值已記錄',
+                                note: '電子票證交易已寫入本機，但雲端備份或交接回報尚未完成。請先恢復網路並重新載入此頁；系統會比對原交易，不會再次扣款。',
+                                returnToPersonalLedger: true
+                            });
+                        } else {
+                            showExternalLedgerResultDialog('電子票證扣款交易已寫入目前裝置，但雲端備份或交接回報尚未完成。請先恢復網路並重新載入此頁；系統會先比對原交易、補做備份，不會再次扣款。', '扣款已記錄，待同步');
+                        }
                     } else {
                         if (claimToken) {
                             try {
@@ -2621,6 +2760,10 @@
             if (!cardViewportAnchor || cardViewportAnchor.id !== String(id)) captureCardViewport(id);
             let autoTopupAmount = 0;
             let mainTransaction = null;
+            let topupTransaction = null;
+            let topupBalanceBefore = null;
+            let topupBalanceAfter = null;
+            lastActionTopupReceipt = null;
             const timestampOverride = options.timestamp || null;
             const metadata = options.externalRequestId ? {
                 externalRequestId: String(options.externalRequestId),
@@ -2629,22 +2772,45 @@
             } : {};
             if (type === '扣款') {
                 // 先完成扣款；只有扣款後餘額「小於 0」才自動儲值。
-                // 自動儲值以 NT$500 為單位，以負數餘額的絕對值向上取整至 NT$500 的倍數；餘額剛好 0 元不儲值。
+                // 自動儲值以 NT$500 為單位，確保補值後餘額大於 0；負數絕對值剛好為 500 倍數時會再多補 500 元。
                 c.balance -= amount;
                 const externalSuffix = options.externalRequestId ? '_ledger_' + String(options.externalRequestId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '';
                 mainTransaction = addTx(id, type, amount, memo, externalSuffix, 0, timestampOverride, metadata);
                 if (c.balance < 0) {
-                    autoTopupAmount = Math.ceil(Math.abs(c.balance) / 500) * 500;
+                    autoTopupAmount = Math.floor(Math.abs(c.balance) / 500) * 500 + 500;
+                    topupBalanceBefore = Number(c.balance);
                     c.balance += autoTopupAmount;
+                    topupBalanceAfter = Number(c.balance);
                     // 若來自帳本，補足餘額的自動儲值也沿用同一個帳目日期（時間略早 1ms）。
-                    addTx(id, '儲值', autoTopupAmount, '負數餘額自動儲值（每次 NT$500 或其倍數）', options.externalRequestId ? '_ledger_topup_' + String(options.externalRequestId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '_topup', -1, timestampOverride);
+                    topupTransaction = addTx(id, '儲值', autoTopupAmount, '負數餘額自動儲值（每次 NT$500 或其倍數）', options.externalRequestId ? '_ledger_topup_' + String(options.externalRequestId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '_topup', -1, timestampOverride);
                 }
             } else {
-                if (type === '儲值') c.balance += amount;
-                mainTransaction = addTx(id, type, amount, memo);
+                if (type === '儲值') {
+                    topupBalanceBefore = Number(c.balance) || 0;
+                    c.balance += amount;
+                    topupBalanceAfter = Number(c.balance);
+                    topupTransaction = addTx(id, type, amount, memo);
+                    mainTransaction = topupTransaction;
+                } else {
+                    mainTransaction = addTx(id, type, amount, memo);
+                }
+            }
+            if (topupTransaction) {
+                lastActionTopupReceipt = {
+                    cardName: String(c.name || '未命名卡片'),
+                    balanceBefore: Number(topupBalanceBefore),
+                    amount: Number(topupTransaction.amount),
+                    balanceAfter: Number(topupBalanceAfter),
+                    transactionId: String(topupTransaction.id),
+                    title: type === '儲值' ? '儲值成功' : '自動儲值成功'
+                };
             }
             saveData(); renderCards(); restoreCardViewport(id); triggerAutoBackup();
-            if (autoTopupAmount > 0 && !options.externalRequestId) setTimeout(() => showDialog(`本次扣款已完成，扣款後餘額為負數，已自動儲值 ${autoTopupAmount.toLocaleString()} 元，讓餘額回到正數。`, '自動儲值通知'), 180);
+            if (lastActionTopupReceipt && !options.externalRequestId) {
+                const receipt = { ...lastActionTopupReceipt };
+                // 等呼叫端關閉輸入／選項視窗後，再顯示實際寫入交易的儲值結果。
+                setTimeout(() => showTopupResultDialog(receipt), type === '扣款' ? 180 : 80);
+            }
             return mainTransaction;
         }
 
@@ -2692,16 +2858,32 @@
             const t = appData.transactions.find(t => t.id === document.getElementById('edit-tx-id').value), c = appData.cards.find(c => c.id === t.cardId);
             const amt = Number(document.getElementById('edit-amount').value) || 0, dt = document.getElementById('edit-datetime').value;
             if (!dt || (!['登錄', '校正'].includes(t.type) && amt < 0)) return showDialog('輸入無效');
-            
+            let editTopupReceipt = null;
+
             if (c) {
                 if (t.type === '扣款') c.balance += t.amount; else if (['儲值', '校正'].includes(t.type)) c.balance -= t.amount;
                 if (t.type === '扣款') {
-                    if (c.balance < amt) { const topup = Math.ceil((amt - c.balance)/500)*500; c.balance += topup; addTx(c.id, '儲值', topup, '自動儲值', '_topup_edit'); }
+                    if (c.balance < amt) {
+                        const topup = Math.floor((amt - c.balance)/500)*500 + 500;
+                        const topupBalanceBefore = Number(c.balance - amt);
+                        c.balance += topup;
+                        const topupBalanceAfter = Number(topupBalanceBefore + topup);
+                        const topupTransaction = addTx(c.id, '儲值', topup, '自動儲值', '_topup_edit');
+                        editTopupReceipt = {
+                            cardName: String(c.name || '未命名卡片'),
+                            balanceBefore: topupBalanceBefore,
+                            amount: Number(topupTransaction.amount),
+                            balanceAfter: topupBalanceAfter,
+                            transactionId: String(topupTransaction.id),
+                            title: '自動儲值成功'
+                        };
+                    }
                     c.balance -= amt;
                 } else if (t.type === '儲值') c.balance += amt;
             }
             t.amount = amt; t.timestamp = makeTaiwanTimestampFromDateTimeLocal(dt); t.memo = document.getElementById('edit-memo').value.trim();
             saveData(); renderCards(); triggerAutoBackup(); closeModal('edit-modal');
+            if (editTopupReceipt) setTimeout(() => showTopupResultDialog(editTopupReceipt, { note: '因修改扣款金額而重新計算並新增自動儲值。' }), 180);
         }
 
         function deleteTransaction(id) {
