@@ -251,6 +251,14 @@
 
         /* General UI Elements */
         .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; gap: 8px; }
+        .search-input-wrap { position:relative; display:flex; align-items:center; flex:1; min-width:0; }
+        .search-input-wrap > .form-control { margin-bottom:0; padding-right:46px; }
+        .history-search-wrap { margin-bottom:12px; }
+        .search-clear-btn { position:absolute; right:8px; top:50%; transform:translateY(-50%); display:none; align-items:center; justify-content:center; width:30px; height:30px; padding:0; border:0; border-radius:50%; background:#e2e8f0; color:#475569; font-size:23px; line-height:1; font-weight:700; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+        .search-clear-btn.is-visible { display:inline-flex; }
+        .search-clear-btn:active { background:#cbd5e1; transform:translateY(-50%) scale(.94); }
+        .search-empty-state { text-align:center; color:var(--text-muted); padding:30px 16px; background:var(--card-bg); border:1px dashed var(--border-color); border-radius:12px; line-height:1.7; }
+        .search-empty-state button { display:inline-flex; margin-top:12px; padding:8px 15px; border:0; border-radius:8px; background:var(--primary-light); color:var(--primary-dark); font-size:15px; font-weight:700; cursor:pointer; }
         .btn-install { background-color: var(--card-bg); color: var(--primary-color); border: 2px solid var(--primary-color); font-weight: bold; font-size:17px; width: 100%; padding: 12px; border-radius: 12px; margin-bottom: 15px; cursor: pointer;}
         
         .form-group { margin-bottom: 20px; }
@@ -504,7 +512,10 @@
         
         <!-- 首頁搜尋列 -->
         <div class="toolbar">
-            <input type="text" id="card-search" class="form-control" placeholder="🔍 搜尋卡片名稱、號碼..." onkeyup="renderCards()" style="margin-bottom: 0;">
+            <div class="search-input-wrap">
+                <input type="text" id="card-search" class="form-control" placeholder="🔍 搜尋卡片名稱、號碼..." oninput="renderCards()" aria-label="搜尋卡片名稱或號碼">
+                <button type="button" id="clear-card-search" class="search-clear-btn" aria-label="清除卡片搜尋" title="清除搜尋" onclick="clearCardSearch()">×</button>
+            </div>
         </div>
 
         <div class="toolbar" id="sort-toolbar" style="display:none; font-size:15px;">
@@ -539,7 +550,10 @@
     <div id="tab-history" class="tab-content">
         <h3 style="margin-top:0; color:var(--text-main); border-bottom: 2px solid var(--border-color); padding-bottom:10px; font-size:21px;">📜 歷史記錄與統計</h3>
         <div class="form-group">
-            <input type="text" id="history-search" class="form-control" placeholder="🔍 搜尋紀錄、卡片、明細..." onkeyup="renderHistory()" style="margin-bottom: 12px;">
+            <div class="search-input-wrap history-search-wrap">
+                <input type="text" id="history-search" class="form-control" placeholder="🔍 搜尋紀錄、卡片、明細..." oninput="renderHistory()" aria-label="搜尋歷史紀錄、卡片或明細">
+                <button type="button" id="clear-history-search" class="search-clear-btn" aria-label="清除歷史紀錄搜尋" title="清除搜尋" onclick="clearHistorySearch()">×</button>
+            </div>
             <select id="history-card-select" class="form-control" onchange="renderHistory()">
                 <!-- JS 動態產生選項 -->
             </select>
@@ -564,15 +578,15 @@
             </div>
             <div class="form-group"><label>信用卡號 (選填)</label><input type="text" id="new-card-credit" class="form-control" placeholder="例如：12345678..."></div>
             <div class="form-group"><label>票證卡號 (選填)</label><input type="text" id="new-card-transit" class="form-control" placeholder="例如：0123456789"></div>
-            <div class="form-group"><label>初始餘額</label><input type="number" id="new-card-balance" class="form-control" placeholder="0"></div>
+            <div class="form-group"><label>初始餘額</label><input type="number" id="new-card-balance" class="form-control" placeholder="0" inputmode="numeric" onfocus="this.select()"></div>
             
             <div style="background: var(--bg-color); padding: 15px; border-radius: 10px; margin-bottom: 22px; border-left: 4px solid var(--purple-color);">
                 <p style="font-size:14px; color: var(--text-muted); margin-top: 0; margin-bottom: 10px; font-weight: bold;">補登建檔前次數 (跨月/年自動歸零)</p>
                 <div class="form-group" id="new-card-regcount-group" style="margin-bottom: 12px;">
-                    <label style="font-size:15px;">本年已登錄次數</label><input type="number" id="new-card-regcount" class="form-control" placeholder="0" min="0">
+                    <label style="font-size:15px;">本年已登錄次數</label><input type="number" id="new-card-regcount" class="form-control" placeholder="0" min="0" inputmode="numeric" onfocus="this.select()">
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
-                    <label style="font-size:15px;">本月已儲值次數</label><input type="number" id="new-card-topup-count" class="form-control" placeholder="0" min="0">
+                    <label style="font-size:15px;">本月已儲值次數</label><input type="number" id="new-card-topup-count" class="form-control" placeholder="0" min="0" inputmode="numeric" onfocus="this.select()">
                 </div>
             </div>
             <button class="btn-block btn-primary btn-3d" onclick="addCard()">新增資料</button>
@@ -753,7 +767,7 @@
         <div class="modal">
             <h3>編輯卡片資訊</h3><input type="hidden" id="edit-card-id">
             <div class="form-group"><label>卡片名稱</label><input type="text" id="edit-card-name" class="form-control"></div>
-            <div class="form-group"><label>實際餘額 (校正)</label><input type="number" id="edit-card-balance" class="form-control"><p style="font-size:14px; color:var(--text-muted); margin-top:6px;">自動新增「校正」紀錄以平衡帳目</p></div>
+            <div class="form-group"><label>實際餘額 (校正)</label><input type="number" id="edit-card-balance" class="form-control" inputmode="numeric" onfocus="this.select()"><p style="font-size:14px; color:var(--text-muted); margin-top:6px;">自動新增「校正」紀錄以平衡帳目</p></div>
             <div class="form-group"><label>卡片種類</label><select id="edit-card-type" class="form-control" onchange="toggleJcbUI('edit-card')"><option value="悠遊卡">悠遊卡</option><option value="一卡通">一卡通</option><option value="愛金卡">愛金卡</option></select></div>
             <div class="form-group" id="edit-card-jcb-group"><label class="checkbox-label"><input type="checkbox" id="edit-card-is-jcb" onchange="toggleJcbUI('edit-card')"> 設為 JCB 悠遊卡</label></div>
             <div class="form-group"><label>信用卡號 (選填)</label><input type="text" id="edit-card-credit" class="form-control"></div>
@@ -768,10 +782,10 @@
             
             <div style="background: var(--bg-color); padding: 15px; border-radius: 10px; margin-bottom: 22px; border-left: 4px solid var(--purple-color);">
                 <div class="form-group" id="edit-card-regcount-group" style="margin-bottom: 12px;">
-                    <label style="font-size:15px;">本年已登錄次數 (建檔前)</label><input type="number" id="edit-card-regcount" class="form-control" min="0">
+                    <label style="font-size:15px;">本年已登錄次數 (建檔前)</label><input type="number" id="edit-card-regcount" class="form-control" min="0" inputmode="numeric" onfocus="this.select()">
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
-                    <label style="font-size:15px;">本月已儲值次數 (建檔前)</label><input type="number" id="edit-card-topup-count" class="form-control" min="0">
+                    <label style="font-size:15px;">本月已儲值次數 (建檔前)</label><input type="number" id="edit-card-topup-count" class="form-control" min="0" inputmode="numeric" onfocus="this.select()">
                 </div>
             </div>
             
@@ -798,6 +812,10 @@
         let allowAppExit = false;
         // 記錄開始操作時卡片在畫面中的垂直位置，排序改變後仍停留在同一張卡片。
         let cardViewportAnchor = null;
+        // 從卡片前往個別歷史紀錄後，返回時保留搜尋字及原本捲動位置。
+        let cardListReturnState = null;
+        let actionSubmitLocked = false;
+        let editSubmitLocked = false;
         let starFeedbackTimer = null;
         // 僅供本次操作交接儲值結果使用，不寫入 appData／雲端資料。
         let lastActionTopupReceipt = null;
@@ -1713,11 +1731,49 @@
             });
         }
         
+        function updateSearchClearButton(inputId, buttonId) {
+            const input = document.getElementById(inputId);
+            const button = document.getElementById(buttonId);
+            if (!input || !button) return;
+            button.classList.toggle('is-visible', input.value.length > 0);
+            button.setAttribute('aria-hidden', String(input.value.length === 0));
+            button.tabIndex = input.value.length > 0 ? 0 : -1;
+        }
+        function clearCardSearch() {
+            const input = document.getElementById('card-search');
+            if (!input) return;
+            input.value = '';
+            renderCards();
+            input.focus();
+        }
+        function clearHistorySearch() {
+            const input = document.getElementById('history-search');
+            if (!input) return;
+            input.value = '';
+            renderHistory();
+            input.focus();
+        }
+
         function switchTab(id, btn, preventScroll = false) { 
             document.querySelectorAll('.tab-content, .nav-btn').forEach(el => el.classList.remove('active-tab', 'active')); 
             document.getElementById(`tab-${id}`).classList.add('active-tab'); 
             if(btn) btn.classList.add('active'); 
-            if(id === 'cards' && !preventScroll) window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+            if (id === 'cards' && cardListReturnState) {
+                const returnState = cardListReturnState;
+                cardListReturnState = null;
+                const searchInput = document.getElementById('card-search');
+                if (searchInput && searchInput.value !== returnState.searchValue) {
+                    searchInput.value = returnState.searchValue;
+                    renderCards();
+                }
+                updateSearchClearButton('card-search', 'clear-card-search');
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    window.scrollTo({ top: returnState.scrollY, left: 0, behavior: 'auto' });
+                    updateBackToTopButton();
+                }));
+            } else if(id === 'cards' && !preventScroll) {
+                window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+            }
             updateBackToTopButton();
         }
 
@@ -1957,6 +2013,7 @@
             ['name', 'credit', 'transit', 'balance', 'topup-count', 'regcount'].forEach(f => document.getElementById(`new-card-${f}`).value = '');
             document.getElementById('new-card-type').value = '悠遊卡'; document.getElementById('new-card-is-jcb').checked = true; toggleJcbUI('new-card');
             switchTab('cards', document.querySelectorAll('.nav-btn')[0]);
+            showStarFeedback(`已新增「${name}」卡片`);
         }
 
         function openEditCardModal(id) {
@@ -2003,6 +2060,7 @@
             if (!isNaN(newBal) && newBal >= 0 && newBal !== c.balance) { addTx(c.id, '校正', newBal - c.balance, '系統手動校正餘額'); c.balance = newBal; }
             
             saveData(); renderCards(); triggerAutoBackup(); closeModal('edit-card-modal');
+            showStarFeedback(`「${c.name}」卡片資訊已儲存`);
         }
 
         function deleteCardFromEdit() {
@@ -2618,6 +2676,20 @@
         }
 
         async function submitAction() {
+            if (actionSubmitLocked) return;
+            actionSubmitLocked = true;
+            const button = document.querySelector('#action-modal-buttons button[onclick="submitAction()"]');
+            const originalLabel = button ? button.textContent : '';
+            if (button) { button.disabled = true; button.textContent = '處理中…'; }
+            try {
+                await submitActionCore();
+            } finally {
+                actionSubmitLocked = false;
+                if (button) { button.disabled = false; button.textContent = originalLabel; }
+            }
+        }
+
+        async function submitActionCore() {
             if (calculatorTargetInputId) return showDialog('請先按計算機的「完成」再確認執行。', '尚未完成金額');
             const isExternalLedger = !!externalLedgerRequest;
             // 第二道防護：若交接畫面開啟後模式被切回一般模式，仍須在取得雲端處理權及寫入扣款前停止。
@@ -2810,6 +2882,8 @@
                 const receipt = { ...lastActionTopupReceipt };
                 // 等呼叫端關閉輸入／選項視窗後，再顯示實際寫入交易的儲值結果。
                 setTimeout(() => showTopupResultDialog(receipt), type === '扣款' ? 180 : 80);
+            } else if (!options.externalRequestId) {
+                showStarFeedback(type === '登錄' ? `已完成「${c.name}」登錄` : `已新增「${c.name}」扣款紀錄`);
             }
             return mainTransaction;
         }
@@ -2854,6 +2928,20 @@
         }
 
         function submitEdit() {
+            if (editSubmitLocked) return;
+            editSubmitLocked = true;
+            const button = document.querySelector('#edit-modal button[onclick="submitEdit()"]');
+            const originalLabel = button ? button.textContent : '';
+            if (button) { button.disabled = true; button.textContent = '儲存中…'; }
+            try {
+                return submitEditCore();
+            } finally {
+                editSubmitLocked = false;
+                if (button) { button.disabled = false; button.textContent = originalLabel; }
+            }
+        }
+
+        function submitEditCore() {
             if (calculatorTargetInputId) return showDialog('請先按計算機的「完成」再儲存修改。', '尚未完成金額');
             const t = appData.transactions.find(t => t.id === document.getElementById('edit-tx-id').value), c = appData.cards.find(c => c.id === t.cardId);
             const amt = Number(document.getElementById('edit-amount').value) || 0, dt = document.getElementById('edit-datetime').value;
@@ -2883,17 +2971,44 @@
             }
             t.amount = amt; t.timestamp = makeTaiwanTimestampFromDateTimeLocal(dt); t.memo = document.getElementById('edit-memo').value.trim();
             saveData(); renderCards(); triggerAutoBackup(); closeModal('edit-modal');
-            if (editTopupReceipt) setTimeout(() => showTopupResultDialog(editTopupReceipt, { note: '因修改扣款金額而重新計算並新增自動儲值。' }), 180);
+            if (editTopupReceipt) {
+                setTimeout(() => showTopupResultDialog(editTopupReceipt, { note: '因修改扣款金額而重新計算並新增自動儲值。' }), 180);
+            } else {
+                showStarFeedback('交易明細已更新');
+            }
         }
 
         function deleteTransaction(id) {
-            const idx = appData.transactions.findIndex(t => t.id === id); if (idx === -1) return;
-            showDialog('確定刪除此記錄？\n(系統將自動回復餘額)', '刪除紀錄', true, (res) => {
-                if(res){
-                    const t = appData.transactions[idx], c = appData.cards.find(c => c.id === t.cardId);
-                    if (c) { if (t.type === '扣款') c.balance += t.amount; else if (['儲值', '校正'].includes(t.type)) c.balance -= t.amount; }
-                    appData.transactions.splice(idx, 1); saveData(); renderCards(); triggerAutoBackup();
-                }
+            const idx = appData.transactions.findIndex(t => t.id === id);
+            if (idx === -1) return;
+            const target = appData.transactions[idx];
+            const targetCard = appData.cards.find(card => card.id === target.cardId);
+            const cardName = targetCard ? targetCard.name : '已刪除的卡片';
+            let amountText = '系統紀錄';
+            if (target.type !== '登錄') {
+                const amount = Math.abs(Number(target.amount || 0)).toLocaleString();
+                const sign = target.type === '扣款' ? '-' : (target.type === '儲值' ? '+' : (Number(target.amount) >= 0 ? '+' : '-'));
+                amountText = `${sign}NT$ ${amount}`;
+            }
+            const confirmText = [
+                `卡片：${cardName}`,
+                `交易類型：${target.type || '未指定'}`,
+                `日期時間：${formatDate(target.timestamp)}`,
+                `金額：${amountText}`,
+                `消費明細：${target.memo || '（未填寫）'}`,
+                '',
+                '確定刪除此筆紀錄？',
+                '刪除後系統會依交易類型自動調整卡片餘額；登錄紀錄不影響餘額。'
+            ].join('\n');
+            showDialog(confirmText, '確認刪除交易', true, (res) => {
+                if (!res) return;
+                const currentIndex = appData.transactions.findIndex(item => item.id === id);
+                if (currentIndex === -1) return;
+                const t = appData.transactions[currentIndex], c = appData.cards.find(card => card.id === t.cardId);
+                if (c) { if (t.type === '扣款') c.balance += t.amount; else if (['儲值', '校正'].includes(t.type)) c.balance -= t.amount; }
+                appData.transactions.splice(currentIndex, 1);
+                saveData(); renderCards(); triggerAutoBackup();
+                showStarFeedback(`已刪除「${cardName}」的${t.type || '交易'}紀錄`);
             });
         }
 
@@ -2907,13 +3022,24 @@
             if(val === 'all' || val === 'stats-reg' || val === 'stats-topup' || appData.cards.find(c => c.id === val)) sel.value = val; else sel.value = 'all';
         }
         
-        function viewHistory(id) { document.getElementById('history-card-select').value = id; document.getElementById('history-search').value = ''; switchTab('history', document.querySelectorAll('.nav-btn')[1]); renderHistory(); }
+        function viewHistory(id) {
+            cardListReturnState = {
+                scrollY: Math.max(0, Number(window.scrollY || window.pageYOffset || 0)),
+                searchValue: document.getElementById('card-search').value || ''
+            };
+            document.getElementById('history-card-select').value = id;
+            document.getElementById('history-search').value = '';
+            switchTab('history', document.querySelectorAll('.nav-btn')[1], true);
+            renderHistory();
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+        }
 
         function renderCards() {
             const backupInfo = document.getElementById('last-backup-info'), cont = document.getElementById('cards-container'), over = document.getElementById('overview-container'), tool = document.getElementById('sort-toolbar');
             backupInfo.innerHTML = appData.lastBackupTime ? `✅ 已於 <b>${formatDate(appData.lastBackupTime)}</b> 下載備份` : '';
             backupInfo.style.display = appData.lastBackupTime ? 'block' : 'none';
             
+            updateSearchClearButton('card-search', 'clear-card-search');
             if (!appData.cards.length) { over.style.display = 'none'; tool.style.display = 'none'; cont.innerHTML = '<div style="text-align:center; color:var(--text-muted); padding: 50px 20px;"><div style="font-size:41px; margin-bottom:10px;">💳</div>無卡片紀錄，請至系統設定建立</div>'; return; }
             over.style.display = 'block'; tool.style.display = 'flex';
             
@@ -2943,7 +3069,9 @@
             const usesBalanceBase = baseSortType === 'balance';
             if (balBtn) { balBtn.style.display = usesBalanceBase ? 'block' : 'none'; if (usesBalanceBase) balBtn.innerHTML = appData.balanceSortDir === 'asc' ? '⬆️ 低到高' : '⬇️ 高到低'; }
 
-            const searchQ = document.getElementById('card-search').value.toLowerCase().trim();
+            const cardSearchInput = document.getElementById('card-search');
+            const searchQ = cardSearchInput.value.toLowerCase().trim();
+            updateSearchClearButton('card-search', 'clear-card-search');
             let filteredCards = appData.cards;
             if (searchQ) {
                 filteredCards = appData.cards.filter(c => c.name.toLowerCase().includes(searchQ) || (c.creditNum && c.creditNum.includes(searchQ)) || (c.transitNum && c.transitNum.includes(searchQ)));
@@ -3027,7 +3155,15 @@
                 handle.addEventListener('touchcancel', e => { row.classList.remove('dragging'); window.isDragging = false; });
             });
 
-            if (viewData.length === 0 && searchQ) { cont.innerHTML = `<div style="text-align:center; color:var(--text-muted); padding: 30px;">找不到符合「${searchQ}」的卡片</div>`; return; }
+            if (viewData.length === 0) {
+                // 搜尋無結果時暫時隱藏空白總覽表，避免只留下欄位標題造成誤解。
+                over.style.display = 'none';
+                const safeQuery = String(cardSearchInput.value || '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+                cont.innerHTML = searchQ
+                    ? `<div class="search-empty-state">找不到符合「${safeQuery}」的卡片<br>請確認卡片名稱或號碼，或清除搜尋重新查看。<br><button type="button" onclick="clearCardSearch()">清除搜尋</button></div>`
+                    : '';
+                return;
+            }
 
             cont.innerHTML = viewData.map(v => {
                 const specialCardCls = v.needsRegistration ? 'card-registration-missing' : (v.isUrgent ? 'card-urgent' : (v.needsTopup ? 'card-warning' : ''));
@@ -3099,7 +3235,11 @@
             `;
 
             const sortedKeys = Object.keys(groups).sort((a,b) => b.localeCompare(a));
-            if (sortedKeys.length === 0) { html += `<p style="text-align:center; color:var(--text-muted); font-size:16px; margin-top:30px;">尚無紀錄</p>`; }
+            if (sortedKeys.length === 0) {
+                html += searchQ
+                    ? `<div class="search-empty-state">找不到符合的${targetType}紀錄。<br><button type="button" onclick="clearHistorySearch()">清除搜尋</button></div>`
+                    : `<p style="text-align:center; color:var(--text-muted); font-size:16px; margin-top:30px;">尚無紀錄</p>`;
+            }
 
             sortedKeys.forEach(k => {
                 const g = groups[k]; g.items.sort((a,b) => new Date(b.timestamp) - new Date(a.timestamp));
@@ -3116,7 +3256,9 @@
         function renderHistory() {
             const cont = document.getElementById('history-container');
             const selId = document.getElementById('history-card-select').value;
-            const searchQ = document.getElementById('history-search').value.toLowerCase().trim();
+            const historySearchInput = document.getElementById('history-search');
+            const searchQ = historySearchInput.value.toLowerCase().trim();
+            updateSearchClearButton('history-search', 'clear-history-search');
             
             if (selId === 'stats-reg' || selId === 'stats-topup') { renderStatsView(selId === 'stats-reg' ? '登錄' : '儲值', searchQ); return; }
 
@@ -3129,7 +3271,12 @@
                 });
             }
 
-            if (!list || !list.length) { cont.innerHTML = '<p style="text-align:center; color:var(--text-muted); font-size:16px; margin-top:30px;">查無資料</p>'; return; }
+            if (!list || !list.length) {
+                cont.innerHTML = searchQ
+                    ? '<div class="search-empty-state">找不到符合的交易紀錄。<br><button type="button" onclick="clearHistorySearch()">清除搜尋</button></div>'
+                    : '<p style="text-align:center; color:var(--text-muted); font-size:16px; margin-top:30px;">查無資料</p>';
+                return;
+            }
 
             cont.innerHTML = list.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).map(t => {
                 const isD = t.type === '扣款', isT = t.type === '儲值', isC = t.type === '校正';
@@ -3218,7 +3365,7 @@
             <button type="button" class="calc-key" onclick="calculatorInput('7')">7</button>
             <button type="button" class="calc-key" onclick="calculatorInput('8')">8</button>
             <button type="button" class="calc-key" onclick="calculatorInput('9')">9</button>
-            <button type="button" class="calc-key utility" onclick="calculatorClear()">C</button>
+            <button type="button" class="calc-key utility" aria-label="清空金額算式" title="清空目前金額" onclick="calculatorClear()">清空</button>
             <button type="button" class="calc-key" onclick="calculatorInput('4')">4</button>
             <button type="button" class="calc-key" onclick="calculatorInput('5')">5</button>
             <button type="button" class="calc-key" onclick="calculatorInput('6')">6</button>
