@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- 電子票證管家前端版本：2026.12.29 / HANDOFF-20261229-02；基於 HANDOFF-20261227-01 最新交付版 -->
 <html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
@@ -699,7 +700,8 @@
     <div class="modal-overlay" id="action-modal">
         <div class="modal">
             <h3 id="modal-title">輸入金額</h3>
-            <p id="external-deduction-context" style="display:none; margin:-8px 0 16px; padding:9px 11px; border-radius:9px; background:var(--primary-light); color:var(--primary-dark); font-size:15px; line-height:1.5;"></p>
+            <p id="external-deduction-context" style="display:none; margin:-8px 0 12px; padding:9px 11px; border-radius:9px; background:var(--primary-light); color:var(--primary-dark); font-size:15px; line-height:1.5;"></p>
+            <div id="external-ledger-preview" style="display:none; margin:0 0 15px; padding:12px; border-radius:12px; background:var(--bg-color); border:1px solid var(--border-color); font-size:14px; line-height:1.55;"></div>
             <div class="form-group"><label>金額</label><input type="text" id="modal-amount" class="form-control" placeholder="點擊此欄位開啟計算機" autocomplete="off" inputmode="none" readonly aria-haspopup="true" aria-controls="amountCalculatorDock" onclick="showAmountCalculator()">
             </div>
             <div class="form-group" id="modal-date-group" style="display:none;">
@@ -721,10 +723,10 @@
         </div>
     </div>
 
-    <!-- 接收個人雲帳本的支出：先選卡，再確認扣款 -->
+    <!-- 接收個人／家用雲帳本的支出：先取得最新雲端餘額，再預覽及確認扣款 -->
     <div class="modal-overlay" id="ledger-deduction-card-modal" style="z-index:90;">
         <div class="modal">
-            <h3 style="color:var(--primary-color);">個人雲帳本｜選擇扣款卡片</h3>
+            <h3 style="color:var(--primary-color);">帳本扣款｜選擇扣款卡片</h3>
             <p id="ledger-deduction-summary" style="font-size:16px; line-height:1.6; color:var(--text-muted); margin:0 0 15px;"></p>
             <div id="ledger-deduction-card-list" style="display:flex; flex-direction:column; gap:10px;"></div>
             <div class="modal-buttons" style="margin-top:18px;">
@@ -809,6 +811,9 @@
         let deferredPrompt, currentAction = { cardId: null, type: null };
         let externalLedgerRequest = null;
         let externalDeductionProcessing = false;
+        let externalLedgerBalancesById = Object.create(null);
+        let externalLedgerPreview = null;
+        let externalLedgerPreviewLoading = false;
         let allowAppExit = false;
         // 記錄開始操作時卡片在畫面中的垂直位置，排序改變後仍停留在同一張卡片。
         let cardViewportAnchor = null;
@@ -893,9 +898,14 @@
             });
 
             const buttonContainer = document.getElementById('dialog-buttons');
-            buttonContainer.innerHTML = options.returnToPersonalLedger
-                ? `<button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button><button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="returnToPersonalLedger()">返回個人雲帳本</button>`
-                : `<button class="btn-block btn-primary btn-3d" style="margin-bottom:0;" onclick="closeModal('dialog-modal')">確定</button>`;
+            const returnSource = options.returnToSource || (options.returnToPersonalLedger ? 'personal-cloud-ledger' : '');
+            if (returnSource === 'household-cloud-ledger') {
+                buttonContainer.innerHTML = `<button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button><button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="window.history.back()">返回家用雲帳本</button>`;
+            } else if (returnSource === 'personal-cloud-ledger') {
+                buttonContainer.innerHTML = `<button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button><button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="returnToPersonalLedger()">返回個人雲帳本</button>`;
+            } else {
+                buttonContainer.innerHTML = `<button class="btn-block btn-primary btn-3d" style="margin-bottom:0;" onclick="closeModal('dialog-modal')">確定</button>`;
+            }
             document.getElementById('dialog-modal').style.display = 'flex';
         }
 
@@ -917,7 +927,7 @@
         async function init() {
             const incomingLedgerHandoff = new URL(window.location.href).searchParams.get('ledgerDeduction') === '1';
             if (incomingLedgerHandoff) {
-                showTransitHandoffProgress('正在啟動電子票證管家', '正在準備接收個人雲帳本的扣款資料，請稍候。', 1);
+                showTransitHandoffProgress('正在啟動電子票證管家', '正在準備接收帳本的扣款資料，請稍候。', 1);
             }
             setupPWA();
             window.addEventListener('scroll', updateBackToTopButton, { passive: true });
@@ -1809,6 +1819,7 @@
                 calculatorExpression = ''; calculatorJustEvaluated = false;
                 const context = document.getElementById('external-deduction-context');
                 if (context) context.style.display = 'none';
+                if (!externalLedgerRequest) { externalLedgerPreview = null; updateExternalLedgerPreviewUI(null); }
             }
             if (id === 'edit-modal') closeEditAmountCalculator();
             if (returnToCardPicker) {
@@ -2290,7 +2301,7 @@
             if (event.key === 'Escape' && calculatorTargetInputId) { event.preventDefault(); closePortableAmountCalculator(true); }
         });
 
-        // ===== 個人雲帳本跨程式扣款交接 =====
+        // ===== 個人／家用雲帳本跨程式扣款交接 =====
         function ledgerRequestStorageKey(requestId) {
             return LEDGER_REQUEST_PREFIX + String(requestId || '');
         }
@@ -2317,6 +2328,162 @@
             const result = await callLedgerHandoffGas({ action: 'get_transit_handoff', requestId });
             return result.data;
         }
+        function getLedgerSourceName(source) {
+            return source === 'household-cloud-ledger' ? '家用雲帳本' : '個人雲帳本';
+        }
+
+        function formatLedgerMoney(value) {
+            if (value === null || value === undefined || String(value).trim() === '') return 'NT$ —';
+            const number = Number(value);
+            return `NT$ ${Number.isFinite(number) ? number.toLocaleString() : '—'}`;
+        }
+
+        async function getTransitLedgerPreview(request, cardId) {
+            const result = await postTransitSharedGas({
+                action: 'transit_preview_ledger_deduction',
+                source: request.source,
+                requestId: request.requestId,
+                cardId: String(cardId),
+                amount: Number(request.amount)
+            });
+            if (!result.preview) throw new Error(result.message || '電子票證沒有回傳扣款預估資料。');
+            return result.preview;
+        }
+
+        async function refreshExternalLedgerCardBalances(request) {
+            const result = await postTransitSharedGas({
+                action: 'transit_get_card_balances',
+                source: request.source,
+                requestId: request.requestId
+            });
+            if (!result.found || !Array.isArray(result.cards)) {
+                throw new Error(result.message || '目前沒有可讀取的電子票證雲端餘額。');
+            }
+            externalLedgerBalancesById = Object.create(null);
+            result.cards.forEach(serverCard => {
+                externalLedgerBalancesById[String(serverCard.cardId)] = serverCard;
+                const localCard = appData.cards.find(card => String(card.id) === String(serverCard.cardId));
+                const hasValidBalance = serverCard.balance !== null && serverCard.balance !== undefined && String(serverCard.balance).trim() !== '' && Number.isFinite(Number(serverCard.balance));
+                if (localCard && hasValidBalance) {
+                    localCard.balance = Number(serverCard.balance);
+                    localCard.balanceUpdatedAt = serverCard.balanceUpdatedAt || result.dataUpdatedAt || '';
+                }
+            });
+            // 雲端有而本機還沒有的卡片不應被本次查詢偷偷新增；若缺少則要求先完成一般雲端同步。
+            const missingLocal = result.cards.filter(serverCard => !appData.cards.some(card => String(card.id) === String(serverCard.cardId)));
+            if (missingLocal.length) throw new Error('雲端存在本機尚未同步的卡片，請先重新整理電子票證管家，再重新操作。');
+            renderCards();
+            return result;
+        }
+
+        function updateExternalLedgerPreviewUI(preview) {
+            const box = document.getElementById('external-ledger-preview');
+            if (!box) return;
+            if (!preview) { box.style.display = 'none'; box.replaceChildren(); return; }
+            box.style.display = 'block';
+            box.replaceChildren();
+            const rows = [
+                ['扣款前餘額', preview.balanceBeforeDeduction],
+                ['本次扣款', -Number(preview.deductionAmount)],
+                ['扣款後餘額', preview.balanceAfterDeduction]
+            ];
+            if (preview.autoTopupRequired) {
+                rows.push(['預計自動儲值', Number(preview.estimatedAutoTopupAmount)]);
+                rows.push(['預計儲值後餘額', getEstimatedBalanceAfterAutoTopup(preview)]);
+            } else {
+                rows.push(['預計自動儲值', 0]);
+            }
+            rows.forEach(([label, value], index) => {
+                const row = document.createElement('div');
+                row.style.cssText = 'display:flex;justify-content:space-between;gap:12px;padding:4px 0;';
+                const labelNode = document.createElement('span'); labelNode.textContent = label;
+                labelNode.style.color = 'var(--text-muted)';
+                const valueNode = document.createElement('strong');
+                valueNode.textContent = (label === '本次扣款' ? '−' : (label === '預計自動儲值' && Number(value) > 0 ? '+' : '')) + formatLedgerMoney(Math.abs(Number(value)));
+                valueNode.style.textAlign = 'right';
+                if (label === '本次扣款') valueNode.style.color = 'var(--danger-color)';
+                if (label === '預計自動儲值') valueNode.style.color = Number(value) > 0 ? 'var(--success-color)' : 'var(--text-muted)';
+                row.append(labelNode, valueNode); box.appendChild(row);
+            });
+            const updated = document.createElement('div');
+            updated.textContent = '餘額資料更新時間：' + (preview.balanceUpdatedAt ? formatDate(new Date(preview.balanceUpdatedAt)) : '無資料');
+            updated.style.cssText = 'margin-top:7px;padding-top:7px;border-top:1px solid var(--border-color);font-size:12px;color:var(--text-muted);';
+            box.appendChild(updated);
+        }
+
+        function updateExternalLedgerCardBalanceFromPreview(preview) {
+            const card = appData.cards.find(item => String(item.id) === String(preview.cardId));
+            if (card) {
+                card.balance = Number(preview.balanceBeforeDeduction);
+                card.balanceUpdatedAt = preview.balanceUpdatedAt || '';
+            }
+        }
+
+        // 新 API 唯一正式欄位為 estimatedBalanceAfterAutoTopup。
+        // 僅為讀取舊裝置快取／舊版 API 結果時，才相容舊名稱；新請求與新回應不再產生舊欄位。
+        function getEstimatedBalanceAfterAutoTopup(preview) {
+            if (!preview) return NaN;
+            if (preview.estimatedBalanceAfterAutoTopup !== undefined && preview.estimatedBalanceAfterAutoTopup !== null) {
+                return Number(preview.estimatedBalanceAfterAutoTopup);
+            }
+            if (preview.balanceAfterEstimatedAutoTopup !== undefined && preview.balanceAfterEstimatedAutoTopup !== null) {
+                return Number(preview.balanceAfterEstimatedAutoTopup);
+            }
+            if (preview.estimatedFinalBalance !== undefined && preview.estimatedFinalBalance !== null) {
+                return Number(preview.estimatedFinalBalance);
+            }
+            return NaN;
+        }
+
+        function ledgerPreviewValuesEqual(a, b) {
+            if (!a || !b) return false;
+            const fields = ['balanceBeforeDeduction', 'balanceAfterDeduction', 'estimatedAutoTopupAmount'];
+            if (!fields.every(key => Number.isFinite(Number(a[key])) && Number.isFinite(Number(b[key])) && Math.abs(Number(a[key]) - Number(b[key])) < 0.000001)) return false;
+            const aFinal = getEstimatedBalanceAfterAutoTopup(a);
+            const bFinal = getEstimatedBalanceAfterAutoTopup(b);
+            return Number.isFinite(aFinal) && Number.isFinite(bFinal) && Math.abs(aFinal - bFinal) < 0.000001;
+        }
+
+        function applyTransitExecutionData(result) {
+            const data = result && result.data;
+            if (!data || !Array.isArray(data.cards) || !Array.isArray(data.transactions)) return false;
+            appData = { ...appData, ...data };
+            appData.transactions = data.transactions;
+            appData.transactions.forEach(tx => { if (tx) { delete tx.ledgerCloudPending; delete tx.localSyncStatus; } });
+            appData.advancedModeCloudVerified = true;
+            saveData(); renderCards(); renderHistory();
+            return true;
+        }
+
+        function showTransitLedgerExecutionReceipt(receipt, source) {
+            const sourceName = getLedgerSourceName(source);
+            const baseNote = `${sourceName}扣款已完成。\n扣款交易 ID：${receipt.transactionId}\n實際扣款：${formatLedgerMoney(receipt.actualDeductedAmount)}\n扣款後餘額：${formatLedgerMoney(receipt.balanceAfterDeduction)}\n最終餘額：${formatLedgerMoney(receipt.finalBalance)}`;
+            if (Number(receipt.actualAutoTopupAmount) > 0) {
+                const topupReceipt = {
+                    cardName: receipt.cardName,
+                    balanceBefore: receipt.balanceBeforeAutoTopup,
+                    amount: receipt.actualAutoTopupAmount,
+                    balanceAfter: receipt.balanceAfterAutoTopup,
+                    transactionId: receipt.autoTopupTransactionId,
+                    title: '自動儲值成功'
+                };
+                showTopupResultDialog(topupReceipt, {
+                    title: '自動儲值成功',
+                    note: baseNote + `\n自動儲值交易 ID：${receipt.autoTopupTransactionId}`,
+                    returnToSource: source
+                });
+            } else {
+                showExternalLedgerResultDialog(baseNote, '電子票證扣款完成', source);
+            }
+        }
+
+        async function getTransitLedgerDeductionResult(request) {
+            return await postTransitSharedGas({
+                action: 'transit_get_ledger_deduction_result',
+                source: request.source,
+                requestId: request.requestId
+            });
+        }
 
         function cleanLedgerHandoffQuery() {
             try {
@@ -2332,7 +2499,7 @@
             return makeTaiwanTimestampForDate(dateString);
         }
 
-        // 個人雲帳本扣款交接進度提示：接收、查詢、選卡及執行期間顯示。
+        // 個人／家用雲帳本扣款交接進度提示：接收、查詢、選卡及執行期間顯示。
         function showTransitHandoffProgress(title, detail, step = 1) {
             let style = document.getElementById('transit-handoff-progress-style');
             if (!style) {
@@ -2389,7 +2556,7 @@
                 return;
             }
 
-            showTransitHandoffProgress('正在接收帳本扣款資料', '正在從雲端讀取金額、消費明細及帳目日期。', 1);
+            showTransitHandoffProgress('正在接收帳本扣款資料', '正在從雲端讀取來源、金額、消費明細及帳目日期。', 1);
             try {
             let request;
             try {
@@ -2399,12 +2566,12 @@
                 showTransitHandoffProgress('扣款資料已收到', '正在確認交接狀態及可用的電子票證。', 2);
             } catch (e) {
                 cleanLedgerHandoffQuery();
-                showDialog('無法讀取個人雲帳本的扣款資料：' + e.message + '\n請確認網路連線及個人雲帳本 GAS 已部署新版。', '讀取扣款資料失敗');
+                showDialog('無法讀取帳本扣款資料：' + e.message + '\n請確認網路連線及個人雲帳本 GAS 已部署新版。', '讀取扣款資料失敗');
                 return;
             }
-            if (!request || request.source !== 'personal-cloud-ledger' || request.requestId !== requestId) {
+            if (!request || ['personal-cloud-ledger', 'household-cloud-ledger'].indexOf(String(request.source || '')) < 0 || request.requestId !== requestId) {
                 cleanLedgerHandoffQuery();
-                showDialog('找不到個人雲帳本傳入的有效扣款資料，請回到帳本重新操作。', '找不到扣款資料');
+                showDialog('找不到有效的個人／家用雲帳本扣款資料，請回到來源帳本重新操作。', '找不到扣款資料');
                 return;
             }
 
@@ -2417,7 +2584,7 @@
                     if (!backupOk) throw new Error('電子票證雲端備份尚未成功');
                     if (request.status === 'processing' && request.claimToken) {
                         await callLedgerHandoffGas({
-                            action: 'complete_transit_handoff', requestId,
+                            action: 'complete_transit_handoff', requestId, source: request.source,
                             claimToken: request.claimToken,
                             transactionId: String(existingTx.id), cardId: existingCard.id,
                             cardName: existingCard.name || '', completedAmount: Number(existingTx.amount), completedDate: getTaiwanDateString(new Date(existingTx.timestamp))
@@ -2428,8 +2595,28 @@
                     return;
                 }
                 cleanLedgerHandoffQuery();
-                showExternalLedgerResultDialog('這筆帳本扣款已經執行過。系統已找到原交易紀錄，為避免重複扣款，不會再次執行。', '避免重複扣款');
+                showExternalLedgerResultDialog('這筆帳本扣款已經執行過。系統已找到原交易紀錄，為避免重複扣款，不會再次執行。', '避免重複扣款', request.source);
                 return;
+            }
+
+            // 新版伺服器端扣款可能已完成，但此裝置尚未更新本機快照；先查結果收據，絕不重新執行。
+            try {
+                const priorResult = await getTransitLedgerDeductionResult(request);
+                if (priorResult && priorResult.found && priorResult.receipt) {
+                    applyTransitExecutionData(priorResult);
+                    externalLedgerRequest = null;
+                    externalDeductionProcessing = false;
+                    cleanLedgerHandoffQuery();
+                    showTransitLedgerExecutionReceipt(priorResult.receipt, request.source);
+                    return;
+                }
+                if (priorResult && priorResult.outcome === 'needs_review') {
+                    cleanLedgerHandoffQuery();
+                    showExternalLedgerResultDialog('雲端已找到此 requestId 的扣款交易，但缺少完整結果收據。系統已停止重複扣款，請到電子票證歷史紀錄人工核對。', '扣款待人工核對', request.source);
+                    return;
+                }
+            } catch (resultCheckError) {
+                console.warn('電子票證扣款結果查詢暫時失敗，仍會依交接狀態防止重複扣款：', resultCheckError);
             }
 
             if (request.status === 'processing') {
@@ -2437,12 +2624,12 @@
                 const processingAge = Date.now() - processingAt;
                 if (Number.isFinite(processingAt) && processingAge >= 5 * 60 * 1000) {
                     showDialog(
-                        '這筆扣款請求已處理中超過 5 分鐘，但目前這個電子票證資料庫找不到對應交易。\n\n請先到「歷史記錄」確認是否已經扣款。只有在確定沒有這筆扣款時，才按「確定」重新開放。',
+                        '這筆扣款請求已處理中超過 5 分鐘，但目前雲端沒有可確認的交易收據。\n\n請先到「歷史記錄」確認是否已經扣款。只有在確定沒有這筆扣款時，才按「確定」重新開放。',
                         '確認是否重新開放扣款', true,
                         async res => {
                             if (!res) { cleanLedgerHandoffQuery(); return; }
                             try {
-                                await callLedgerHandoffGas({ action: 'reset_stale_transit_handoff', requestId, confirmNoTransaction: true });
+                                await callLedgerHandoffGas({ action: 'reset_stale_transit_handoff', requestId, source: request.source, confirmNoTransaction: true });
                                 setTimeout(handleExternalLedgerRequestFromUrl, 0);
                             } catch (e) {
                                 showDialog('無法重新開放：' + e.message, '交接狀態未變更');
@@ -2452,13 +2639,13 @@
                 } else {
                     externalLedgerRequest = null;
                     cleanLedgerHandoffQuery();
-                    showExternalLedgerResultDialog('這筆扣款請求正在另一個電子票證視窗處理中。為避免重複扣款，請先確認另一個視窗或電子票證歷史紀錄。', '扣款正在處理');
+                    showExternalLedgerResultDialog('這筆扣款請求正在另一個電子票證視窗處理中。為避免重複扣款，請先確認另一個視窗或電子票證歷史紀錄。', '扣款正在處理', request.source);
                 }
                 return;
             }
             if (request.status === 'completed') {
                 cleanLedgerHandoffQuery();
-                showExternalLedgerResultDialog(`這筆帳本扣款請求已經完成${request.cardName ? '（' + request.cardName + '）' : ''}。為避免重複扣款，系統不會再次執行。`, '已完成的扣款');
+                showExternalLedgerResultDialog(`這筆帳本扣款請求已經完成${request.cardName ? '（' + request.cardName + '）' : ''}。為避免重複扣款，系統不會再次執行。`, '已完成的扣款', request.source);
                 return;
             }
             if (request.status === 'cancelled') {
@@ -2474,14 +2661,23 @@
             const amount = Number(request.amount);
             if (!Number.isFinite(amount) || amount <= 0) {
                 cleanLedgerHandoffQuery();
-                showDialog('個人雲帳本傳入的金額無效，未執行扣款。', '扣款金額錯誤');
+                showDialog('帳本傳入的金額無效，未執行扣款。', '扣款金額錯誤');
                 return;
             }
             try { makeTimestampForLedgerDate(request.date, request.timeZone); }
             catch (e) { cleanLedgerHandoffQuery(); showDialog(e.message, '扣款日期錯誤'); return; }
 
             externalLedgerRequest = request;
-            showTransitHandoffProgress('正在整理電子票證選項', '即將顯示各張卡片名稱及目前餘額。', 3);
+            showTransitHandoffProgress('正在取得最新卡片餘額', '正在向電子票證專屬 GAS 讀取雲端餘額及更新時間；此步驟不會扣款或儲值。', 3);
+            try {
+                await refreshExternalLedgerCardBalances(request);
+            } catch (balanceError) {
+                hideTransitHandoffProgress();
+                externalLedgerRequest = null;
+                cleanLedgerHandoffQuery();
+                showDialog('無法取得電子票證最新雲端餘額：' + balanceError.message + '\n本次沒有扣款或儲值。請先確認電子票證管家已完成雲端同步。', '餘額讀取失敗');
+                return;
+            }
             renderExternalLedgerCardChoices();
             document.getElementById('ledger-deduction-card-modal').style.display = 'flex';
             } finally {
@@ -2494,78 +2690,97 @@
             const summary = document.getElementById('ledger-deduction-summary');
             if (!list || !externalLedgerRequest) return;
             const amount = Number(externalLedgerRequest.amount);
-            summary.textContent = `帳目日期：${externalLedgerRequest.date}　｜　金額：NT$ ${amount.toLocaleString()}${externalLedgerRequest.memo ? `
-消費明細：${externalLedgerRequest.memo}` : ''}`;
+            const sourceName = getLedgerSourceName(externalLedgerRequest.source);
+            summary.textContent = `來源：${sourceName}｜帳目日期：${externalLedgerRequest.date}　｜　金額：NT$ ${amount.toLocaleString()}${externalLedgerRequest.memo ? `\n消費明細：${externalLedgerRequest.memo}` : ''}`;
             list.replaceChildren();
             if (!appData.cards.length) {
                 const empty = document.createElement('p');
-                empty.textContent = '目前沒有可扣款的電子票證，請先新增卡片，或取消這次扣款。';
+                empty.textContent = '目前沒有可扣款的電子票證，請先新增卡片並完成雲端備份，或取消這次扣款。';
                 empty.style.cssText = 'font-size:15px;color:var(--text-muted);text-align:center;padding:15px 5px;line-height:1.6;';
                 list.appendChild(empty);
                 return;
             }
             appData.cards.forEach(card => {
+                const serverCard = externalLedgerBalancesById[String(card.id)];
+                if (!serverCard) return;
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'ledger-card-choice';
+                const hasValidBalance = serverCard.balance !== null && serverCard.balance !== undefined && String(serverCard.balance).trim() !== '' && Number.isFinite(Number(serverCard.balance));
+                button.disabled = !hasValidBalance;
+                if (!hasValidBalance) button.style.opacity = '.55';
                 const left = document.createElement('div');
                 left.style.minWidth = '0';
                 const name = document.createElement('div');
                 name.className = 'ledger-card-choice-name';
-                name.textContent = card.name || '未命名卡片';
+                name.textContent = card.name || serverCard.name || '未命名卡片';
                 const meta = document.createElement('div');
                 meta.className = 'ledger-card-choice-meta';
-                meta.textContent = card.type || '';
+                meta.textContent = [card.type || serverCard.type || '', serverCard.balanceUpdatedAt ? '更新 ' + formatDate(new Date(serverCard.balanceUpdatedAt)) : ''].filter(Boolean).join(' · ');
                 left.append(name, meta);
                 const balance = document.createElement('div');
                 balance.className = 'ledger-card-choice-balance';
-                balance.textContent = `餘額 $${Number(card.balance || 0).toLocaleString()}`;
+                balance.textContent = hasValidBalance ? `餘額 ${formatLedgerMoney(serverCard.balance)}` : '餘額資料無效，暫不可扣款';
                 button.append(left, balance);
-                button.addEventListener('click', () => chooseExternalLedgerCard(card.id));
+                if (hasValidBalance) button.addEventListener('click', () => chooseExternalLedgerCard(card.id));
                 list.appendChild(button);
             });
         }
 
-        function chooseExternalLedgerCard(cardId) {
-            if (!externalLedgerRequest || externalLedgerRequest.status !== 'pending') return;
+        async function chooseExternalLedgerCard(cardId) {
+            if (!externalLedgerRequest || externalLedgerRequest.status !== 'pending' || externalLedgerPreviewLoading) return;
             const card = appData.cards.find(c => String(c.id) === String(cardId));
             if (!card) return showDialog('找不到所選卡片，請重新選擇。', '卡片不存在');
-
-            currentAction = { cardId: card.id, type: '扣款' };
-            captureCardViewport(card.id);
-            document.getElementById('ledger-deduction-card-modal').style.display = 'none';
-            document.getElementById('modal-title').innerText = `確認扣款：${card.name}`;
-            const context = document.getElementById('external-deduction-context');
-            context.textContent = `來源：個人雲帳本
-帳目日期：${externalLedgerRequest.date}｜卡片：${card.name}`;
-            context.style.display = 'block';
-            const amount = Number(externalLedgerRequest.amount);
-            setActionModalCalculatorMode(false);
-            document.getElementById('modal-amount').value = String(amount);
-            document.getElementById('modal-date').value = String(externalLedgerRequest.ticketDate || getTaiwanDateString());
-            document.getElementById('modal-date-group').style.display = 'block';
-            const memoInput = document.getElementById('modal-memo');
-            memoInput.value = String(externalLedgerRequest.memo || '');
-            // 個人雲帳本交接只鎖定原始金額；電子票證消費明細必須允許修改，並可使用扣款待選詞。
-            memoInput.readOnly = false;
-            memoInput.disabled = false;
-            calculatorExpression = String(amount);
-            calculatorJustEvaluated = false;
-            updateCalculatorDisplay();
-            renderNativeSuggestions('扣款');
-            document.getElementById('action-modal').style.display = 'flex';
+            externalLedgerPreviewLoading = true;
+            showTransitHandoffProgress('正在計算扣款預估', '讀取所選卡片的最新餘額並計算扣款後餘額；不會執行交易。', 3);
+            try {
+                const preview = await getTransitLedgerPreview(externalLedgerRequest, card.id);
+                externalLedgerPreview = { cardId: String(card.id), preview: preview };
+                updateExternalLedgerCardBalanceFromPreview(preview);
+                currentAction = { cardId: card.id, type: '扣款' };
+                captureCardViewport(card.id);
+                document.getElementById('ledger-deduction-card-modal').style.display = 'none';
+                document.getElementById('modal-title').innerText = `確認扣款：${card.name}`;
+                const context = document.getElementById('external-deduction-context');
+                context.textContent = `來源：${getLedgerSourceName(externalLedgerRequest.source)}\n帳目日期：${externalLedgerRequest.date}｜卡片：${card.name}`;
+                context.style.display = 'block';
+                const amount = Number(externalLedgerRequest.amount);
+                setActionModalCalculatorMode(false);
+                document.getElementById('modal-amount').value = String(amount);
+                document.getElementById('modal-date').value = String(externalLedgerRequest.ticketDate || externalLedgerRequest.date || getTaiwanDateString());
+                document.getElementById('modal-date-group').style.display = 'block';
+                const memoInput = document.getElementById('modal-memo');
+                memoInput.value = String(externalLedgerRequest.memo || '');
+                memoInput.readOnly = false;
+                memoInput.disabled = false;
+                calculatorExpression = String(amount);
+                calculatorJustEvaluated = false;
+                updateCalculatorDisplay();
+                renderNativeSuggestions('扣款');
+                updateExternalLedgerPreviewUI(preview);
+                renderCards();
+                document.getElementById('action-modal').style.display = 'flex';
+            } catch (error) {
+                showDialog('無法產生扣款預估：' + (error.message || '未知錯誤') + '\n本次沒有執行扣款或儲值。', '扣款預估失敗');
+            } finally {
+                externalLedgerPreviewLoading = false;
+                hideTransitHandoffProgress();
+            }
         }
 
         async function cancelExternalLedgerDeduction() {
             if (!externalLedgerRequest || externalLedgerRequest.status !== 'pending') return;
+            const cancelledSource = externalLedgerRequest.source;
             try {
-                const result = await callLedgerHandoffGas({ action: 'cancel_transit_handoff', requestId: externalLedgerRequest.requestId });
+                const result = await callLedgerHandoffGas({ action: 'cancel_transit_handoff', requestId: externalLedgerRequest.requestId, source: cancelledSource });
                 cacheLedgerRequest(result.data);
                 externalLedgerRequest = null;
                 externalDeductionProcessing = false;
+                externalLedgerPreview = null;
+                updateExternalLedgerPreviewUI(null);
                 document.getElementById('ledger-deduction-card-modal').style.display = 'none';
                 cleanLedgerHandoffQuery();
-                showExternalLedgerResultDialog('已取消電子票證扣款。個人雲帳本已儲存的帳目仍會保留。', '扣款已取消');
+                showExternalLedgerResultDialog('已取消電子票證扣款。來源帳本已儲存的原始帳目仍會保留。', '扣款已取消', cancelledSource);
             } catch (e) {
                 showDialog('取消狀態尚未寫入雲端：' + e.message + '\n目前沒有執行扣款，請確認網路後再按一次取消。', '取消未完成');
             }
@@ -2576,8 +2791,8 @@
             closeModal('action-modal');
         }
 
-        function showExternalLedgerResultDialog(message, title) {
-            document.getElementById('dialog-title').innerText = title || '個人雲帳本扣款';
+        function showExternalLedgerResultDialog(message, title, source = 'personal-cloud-ledger') {
+            document.getElementById('dialog-title').innerText = title || '帳本扣款';
             document.getElementById('dialog-title').style.color = 'var(--primary-color)';
             const dialogBox = document.querySelector('#dialog-modal .modal');
             if (dialogBox) dialogBox.style.maxWidth = '300px';
@@ -2587,10 +2802,9 @@
             messageElement.style.textAlign = 'center';
             messageElement.style.lineHeight = '1.5';
             const buttons = document.getElementById('dialog-buttons');
-            buttons.innerHTML = `
-                <button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button>
-                <button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="returnToPersonalLedger()">返回個人雲帳本</button>
-            `;
+            buttons.innerHTML = source === 'household-cloud-ledger'
+                ? `<button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button><button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="window.history.back()">返回家用雲帳本</button>`
+                : `<button class="btn-cancel-modal btn-3d" onclick="closeModal('dialog-modal')">留在電子票證管家</button><button class="btn-block btn-primary btn-3d" style="margin-bottom:0;flex:1 1 40%;" onclick="returnToPersonalLedger()">返回個人雲帳本</button>`;
             document.getElementById('dialog-modal').style.display = 'flex';
         }
 
@@ -2603,6 +2817,7 @@
             const finalTicketDate = completedDate || getTaiwanDateString(new Date(transaction.timestamp));
             const result = await callLedgerHandoffGas({
                 action: 'complete_transit_handoff',
+                source: externalLedgerRequest.source,
                 requestId: externalLedgerRequest.requestId,
                 claimToken: claimToken || externalLedgerRequest.claimToken,
                 transactionId: String(transaction.id),
@@ -2617,7 +2832,7 @@
             cleanLedgerHandoffQuery();
         }
 
-        // ===== 個人雲帳本交接功能結束 =====
+        // ===== 個人／家用雲帳本交接功能結束 =====
 
         (function bindTicketDatePersistence() {
             const dateInput = document.getElementById('modal-date');
@@ -2707,123 +2922,147 @@
                 catch (dateError) { return showDialog(dateError.message || '請選擇有效的扣款日期', '扣款日期錯誤'); }
             }
             if (isExternalLedger && amt !== Number(externalLedgerRequest.amount)) {
-                return showDialog('這筆金額由個人雲帳本帶入，不能在電子票證管家中更改。請返回帳本修改後重新傳送。', '金額不一致');
+                return showDialog(`這筆金額由${getLedgerSourceName(externalLedgerRequest.source)}帶入，不能在電子票證管家中更改。請返回來源帳本修改後重新傳送。`, '金額不一致');
             }
             if (isExternalLedger) {
                 if (externalDeductionProcessing) return;
-                showTransitHandoffProgress('正在確認扣款', '正在向雲端確認這筆請求尚未被其他視窗處理。', 1);
-                await new Promise(resolve => setTimeout(resolve, 30));
-                let request = externalLedgerRequest;
+                const request = externalLedgerRequest;
+                const source = request.source;
+                const requestId = String(request.requestId);
+                const card = appData.cards.find(c => String(c.id) === String(currentAction.cardId));
+                if (!card) return showDialog('找不到所選電子票證。', '卡片不存在');
+                externalDeductionProcessing = true;
+                showTransitHandoffProgress('正在重新確認最新餘額', '重新讀取雲端餘額，確認預估仍與畫面一致；目前尚未扣款。', 1);
                 let claimToken = '';
-                let committedTopupReceipt = null;
                 try {
-                    // GAS 以 ScriptLock 原子化取得請求處理權，跨瀏覽器／獨立 PWA 也不會同時領取。
-                    const claimResult = await callLedgerHandoffGas({ action: 'claim_transit_handoff', requestId: request.requestId });
-                    request = claimResult.data;
-                    if (!claimResult.claimed) {
-                        hideTransitHandoffProgress();
-                        if (request && request.status === 'completed') {
-                            externalLedgerRequest = null;
-                            closeModal('action-modal');
-                            cleanLedgerHandoffQuery();
-                            showExternalLedgerResultDialog('這筆帳本扣款已經完成，系統不會再次扣款。', '避免重複扣款');
-                        } else if (request && request.status === 'processing') {
-                            externalLedgerRequest = null;
-                            closeModal('action-modal');
-                            cleanLedgerHandoffQuery();
-                            showExternalLedgerResultDialog('這筆扣款請求已由另一個電子票證視窗取得處理權。為避免重複扣款，這個視窗不會再次執行。請確認另一個視窗或歷史記錄。', '扣款正在處理');
-                        } else {
-                            showDialog('這筆扣款請求目前狀態為「' + (request.status || '未知') + '」，可能已在其他視窗處理。為避免重複扣款，這次沒有執行。', '扣款請求已被處理');
-                        }
-                        return;
-                    }
-                    claimToken = claimResult.claimToken || request.claimToken || '';
-                    request.claimToken = claimToken;
-                    externalLedgerRequest = request;
-                    externalDeductionProcessing = true;
-                    showTransitHandoffProgress('扣款請求確認成功', '正在寫入所選電子票證的扣款紀錄。', 2);
-
-                    const card = appData.cards.find(c => String(c.id) === String(currentAction.cardId));
-                    if (!card) throw new Error('找不到所選電子票證');
-                    const timestamp = ticketTimestamp || makeTimestampForLedgerDate(selectedTicketDate, 'tw');
-                    const tx = executeAction(currentAction.cardId, '扣款', amt, document.getElementById('modal-memo').value.trim(), {
-                        timestamp,
-                        externalRequestId: request.requestId,
-                        sourceRecordId: request.sourceRecordId,
-                        sourceApp: '個人雲帳本'
-                    });
-                    committedTopupReceipt = lastActionTopupReceipt ? { ...lastActionTopupReceipt } : null;
-                    if (!tx) throw new Error('扣款交易未能保存');
-                    showTransitHandoffProgress('扣款紀錄已寫入', '正在備份電子票證資料，請勿關閉程式或重複操作。', 3);
-                    const ticketBackupOk = await flushTransitCloudBackupNow();
-                    if (!ticketBackupOk) throw new Error('扣款已記錄在目前裝置，但電子票證雲端備份失敗；請先恢復網路，不要重複扣款');
-                    try {
-                        showTransitHandoffProgress('雲端備份完成', '正在回報個人雲帳本扣款交接結果。', 3);
-                        await completeExternalLedgerRequest(tx, card, claimToken, selectedTicketDate);
-                    } catch (completeError) {
-                        // 扣款已存在本機交易紀錄；保留處理鎖，重新開啟時會先比對交易 ID，不會再扣一次。
-                        externalLedgerRequest = null;
+                    const freshPreview = await getTransitLedgerPreview(request, card.id);
+                    if (!externalLedgerPreview || !ledgerPreviewValuesEqual(externalLedgerPreview.preview, freshPreview)) {
+                        externalLedgerPreview = { cardId: String(card.id), preview: freshPreview };
+                        updateExternalLedgerCardBalanceFromPreview(freshPreview);
+                        updateExternalLedgerPreviewUI(freshPreview);
+                        renderCards();
                         externalDeductionProcessing = false;
                         hideTransitHandoffProgress();
-                        closeModal('action-modal');
-                        // 保留網址上的 requestId；重新載入時會先檢查本機 externalRequestId，再補回雲端完成狀態。
-                        if (committedTopupReceipt) {
-                            showTopupResultDialog(committedTopupReceipt, {
-                                title: '自動儲值已記錄',
-                                note: '扣款與自動儲值已寫入本機，但雲端完成回報暫時失敗。請勿重複扣款；恢復網路後重新載入此頁即可補回狀態。',
-                                returnToPersonalLedger: true
-                            });
-                        } else {
-                            showExternalLedgerResultDialog('扣款已寫入電子票證本機歷史紀錄，但雲端完成回報暫時失敗。請查看歷史記錄，不要再次扣款。恢復網路後重新載入此頁即可補回狀態。', '扣款已記錄，待回報雲端');
-                        }
+                        showDialog('電子票證最新餘額與畫面顯示的預估不同，系統已更新數字，但沒有扣款或儲值。請重新查看預估後，再按一次「確認執行」。', '餘額已更新，請重新確認');
                         return;
                     }
-                    hideTransitHandoffProgress();
-                    closeModal('action-modal');
-                    if (committedTopupReceipt) {
-                        showTopupResultDialog(committedTopupReceipt, {
-                            title: '自動儲值成功',
-                            note: `已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。電子票證交易日期：${selectedTicketDate}`,
-                            returnToPersonalLedger: true
-                        });
-                    } else {
-                        showExternalLedgerResultDialog(`已從「${card.name}」扣款 NT$ ${amt.toLocaleString()}。\n電子票證交易日期：${selectedTicketDate}`, '電子票證扣款完成');
-                    }
-                } catch (e) {
-                    hideTransitHandoffProgress();
-                    externalDeductionProcessing = false;
-                    const savedTransaction = appData.transactions.find(t => String(t.externalRequestId || '') === String(request.requestId));
-                    if (savedTransaction) {
-                        // 交易已存在時，絕不釋放處理權，也保留網址 requestId。
-                        // 重新載入後會先比對 externalRequestId、補做雲端備份及完成回報，不會再扣一次。
-                        externalLedgerRequest = null;
-                        closeModal('action-modal');
-                        if (committedTopupReceipt) {
-                            showTopupResultDialog(committedTopupReceipt, {
-                                title: '自動儲值已記錄',
-                                note: '電子票證交易已寫入本機，但雲端備份或交接回報尚未完成。請先恢復網路並重新載入此頁；系統會比對原交易，不會再次扣款。',
-                                returnToPersonalLedger: true
-                            });
-                        } else {
-                            showExternalLedgerResultDialog('電子票證扣款交易已寫入目前裝置，但雲端備份或交接回報尚未完成。請先恢復網路並重新載入此頁；系統會先比對原交易、補做備份，不會再次扣款。', '扣款已記錄，待同步');
-                        }
-                    } else {
-                        if (claimToken) {
-                            try {
-                                await callLedgerHandoffGas({ action: 'release_transit_handoff', requestId: request.requestId, claimToken, lastError: String(e.message || e) });
-                            } catch (releaseError) {
-                                // 若連線中斷造成無法釋放，GAS 會保留 processing 狀態以防重複扣款。
+
+                    const claimResult = await callLedgerHandoffGas({ action: 'claim_transit_handoff', requestId, source });
+                    if (!claimResult.claimed) {
+                        hideTransitHandoffProgress();
+                        externalDeductionProcessing = false;
+                        if (claimResult.data && claimResult.data.status === 'completed') {
+                            const prior = await getTransitLedgerDeductionResult(request);
+                            if (prior.found && prior.receipt) {
+                                applyTransitExecutionData(prior);
+                                externalLedgerRequest = null;
+                                cleanLedgerHandoffQuery();
+                                closeModal('action-modal');
+                                showTransitLedgerExecutionReceipt(prior.receipt, source);
+                                return;
                             }
                         }
-                        try { externalLedgerRequest = await fetchLedgerHandoff(request.requestId); } catch (ignore) {}
-                        showDialog('扣款未完成：' + (e.message || '未知錯誤') + '\n未找到已保存的扣款交易；請確認網路後重新操作。', '扣款處理失敗');
+                        externalLedgerRequest = null;
+                        cleanLedgerHandoffQuery();
+                        closeModal('action-modal');
+                        showExternalLedgerResultDialog('這筆帳本扣款請求已由其他視窗處理或目前不可領取。為避免重複扣款，本次沒有再次執行。請確認電子票證歷史紀錄。', '扣款請求已被處理', source);
+                        return;
                     }
+                    claimToken = claimResult.claimToken || (claimResult.data && claimResult.data.claimToken) || '';
+                    externalLedgerRequest = claimResult.data || request;
+                    externalLedgerRequest.claimToken = claimToken;
+                    showTransitHandoffProgress('已取得扣款處理權', '由電子票證專屬 GAS 在鎖定區內進行最後一次餘額核對。', 2);
+
+                    const executeResult = await postTransitSharedGas({
+                        action: 'transit_execute_ledger_deduction',
+                        source: source,
+                        requestId: requestId,
+                        claimToken: claimToken,
+                        cardId: String(card.id),
+                        amount: amt,
+                        expectedBalanceBeforeDeduction: Number(freshPreview.balanceBeforeDeduction),
+                        timestamp: ticketTimestamp || makeTimestampForLedgerDate(selectedTicketDate, 'tw'),
+                        memo: document.getElementById('modal-memo').value.trim()
+                    });
+
+                    if (executeResult.outcome === 'balance_changed' && executeResult.preview) {
+                        const release = await callLedgerHandoffGas({ action: 'release_transit_handoff', requestId, source, claimToken, lastError: '實際扣款前餘額已變動，等待使用者重新確認預估。' });
+                        externalLedgerRequest = release.data || { ...request, status: 'pending' };
+                        cacheLedgerRequest(externalLedgerRequest);
+                        externalLedgerPreview = { cardId: String(card.id), preview: executeResult.preview };
+                        updateExternalLedgerCardBalanceFromPreview(executeResult.preview);
+                        updateExternalLedgerPreviewUI(executeResult.preview);
+                        renderCards();
+                        externalDeductionProcessing = false;
+                        hideTransitHandoffProgress();
+                        showDialog('最後一次核對時發現卡片餘額已變動，這次沒有扣款或儲值。已更新最新預估，請重新確認後再執行。', '餘額已變動');
+                        return;
+                    }
+
+                    if (executeResult.outcome === 'needs_review') {
+                        externalDeductionProcessing = true;
+                        hideTransitHandoffProgress();
+                        document.getElementById('action-modal').style.display = 'none';
+                        showExternalLedgerResultDialog(executeResult.message || '雲端找到既有交易但結果需要人工核對。為避免重複扣款，系統不會再次執行。', '扣款待人工核對', source);
+                        return;
+                    }
+
+                    if (!executeResult.executed || !executeResult.receipt) {
+                        throw new Error(executeResult.message || '電子票證沒有回傳確定的扣款結果。');
+                    }
+
+                    applyTransitExecutionData(executeResult);
+                    const completedRequest = {
+                        ...(externalLedgerRequest || request),
+                        status: 'completed',
+                        transactionId: executeResult.receipt.transactionId,
+                        cardId: executeResult.receipt.cardId,
+                        cardName: executeResult.receipt.cardName,
+                        completedAmount: executeResult.receipt.actualDeductedAmount,
+                        completedAt: executeResult.receipt.executedAt
+                    };
+                    cacheLedgerRequest(completedRequest);
+                    externalLedgerRequest = null;
+                    externalDeductionProcessing = false;
+                    externalLedgerPreview = null;
+                    cleanLedgerHandoffQuery();
+                    hideTransitHandoffProgress();
+                    closeModal('action-modal');
+                    showTransitLedgerExecutionReceipt(executeResult.receipt, source);
+                } catch (error) {
+                    // 網路中斷時先查收據；查不到也不釋放處理權、不重送扣款，避免逾時後重複扣款。
+                    let resultCheck = null;
+                    try { resultCheck = await getTransitLedgerDeductionResult(request); } catch (ignore) {}
+                    if (resultCheck && resultCheck.found && resultCheck.receipt) {
+                        applyTransitExecutionData(resultCheck);
+                        const receipt = resultCheck.receipt;
+                        externalLedgerRequest = null;
+                        externalDeductionProcessing = false;
+                        externalLedgerPreview = null;
+                        cleanLedgerHandoffQuery();
+                        hideTransitHandoffProgress();
+                        closeModal('action-modal');
+                        showTransitLedgerExecutionReceipt(receipt, source);
+                        return;
+                    }
+                    externalDeductionProcessing = true;
+                    hideTransitHandoffProgress();
+                    document.getElementById('action-modal').style.display = 'none';
+                    showExternalLedgerResultDialog('電子票證扣款結果目前無法確認。系統已保留處理狀態，不會自動重試。請勿再次送出同一筆扣款；恢復網路後重新開啟原交接請求，或先到電子票證歷史紀錄人工核對。\n\n原因：' + (error.message || '連線逾時'), '扣款結果待核對', source);
                 }
                 return;
             }
             const actionOptions = isTicketDebit ? { timestamp: ticketTimestamp } : {};
             executeAction(currentAction.cardId, currentAction.type, amt, document.getElementById('modal-memo').value.trim(), actionOptions);
             closeModal('action-modal');
+        }
+
+        // 自動儲值統一計算：扣款後餘額小於 0 時，以 NT$500 為單位向上補足。
+        // 負數剛好是 500 元倍數時不額外多補 500 元（例如 -500 → 儲值 500 → 0）。
+        function calculateAutoTopupAmount(afterDeduction) {
+            const balance = Number(afterDeduction);
+            if (!Number.isFinite(balance) || balance >= 0) return 0;
+            return Math.ceil(Math.abs(balance) / 500) * 500;
         }
 
         function executeAction(id, type, amount, memo, options = {}) {
@@ -2844,12 +3083,12 @@
             } : {};
             if (type === '扣款') {
                 // 先完成扣款；只有扣款後餘額「小於 0」才自動儲值。
-                // 自動儲值以 NT$500 為單位，確保補值後餘額大於 0；負數絕對值剛好為 500 倍數時會再多補 500 元。
+                // 使用共用公式；負數剛好為 500 元倍數時只補足到 0，不額外多補 500 元。
                 c.balance -= amount;
                 const externalSuffix = options.externalRequestId ? '_ledger_' + String(options.externalRequestId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) : '';
                 mainTransaction = addTx(id, type, amount, memo, externalSuffix, 0, timestampOverride, metadata);
-                if (c.balance < 0) {
-                    autoTopupAmount = Math.floor(Math.abs(c.balance) / 500) * 500 + 500;
+                autoTopupAmount = calculateAutoTopupAmount(c.balance);
+                if (autoTopupAmount > 0) {
                     topupBalanceBefore = Number(c.balance);
                     c.balance += autoTopupAmount;
                     topupBalanceAfter = Number(c.balance);
@@ -2951,9 +3190,10 @@
             if (c) {
                 if (t.type === '扣款') c.balance += t.amount; else if (['儲值', '校正'].includes(t.type)) c.balance -= t.amount;
                 if (t.type === '扣款') {
-                    if (c.balance < amt) {
-                        const topup = Math.floor((amt - c.balance)/500)*500 + 500;
-                        const topupBalanceBefore = Number(c.balance - amt);
+                    const balanceAfterEditedDeduction = Number(c.balance - amt);
+                    const topup = calculateAutoTopupAmount(balanceAfterEditedDeduction);
+                    if (topup > 0) {
+                        const topupBalanceBefore = balanceAfterEditedDeduction;
                         c.balance += topup;
                         const topupBalanceAfter = Number(topupBalanceBefore + topup);
                         const topupTransaction = addTx(c.id, '儲值', topup, '自動儲值', '_topup_edit');
